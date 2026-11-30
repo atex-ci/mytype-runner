@@ -1,9 +1,10 @@
 name: product-pipeline
 
 # The pipeline of a product that has an environment file per environment (apps/<PRODUCT>/deploy/<ENVIRONMENT>.env
-# of atex-products/mytype), called by the workflow named after the product (contributor.yml, insights.yml: the name
-# route.yml dispatches and the deploy tool dispatches and reads). The caller owns what a reusable workflow cannot: the
-# dispatch inputs and their defaults, the run's title and its concurrency group; this file is everything else.
+# of atex-products/mytype), called by the workflow named after the product (contributor.yml, insights.yml, kayak.yml:
+# the name route.yml dispatches and the deploy tool dispatches and reads). The caller owns what a reusable workflow
+# cannot: the dispatch inputs and their defaults, the run's title and its concurrency group; this file is everything
+# else.
 # Gate, then the deploy the environment file describes. A push deploys (to the product's default environment) only
 # on main; on any other branch the run is the gate alone. A manual deploy (no TEST_SUITE_RUN_ID) deploys any branch to
 # the chosen environment.
