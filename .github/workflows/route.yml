@@ -1,11 +1,11 @@
 name: route
 
-# Every push to atex-products/mytype lands here (its on-push.yml). The router knows no product: it starts
-# the push's test suite once (lint and tests of every project, Nx cached: product agnostic), checks once that
-# the commit message names its Jira ticket, and dispatches the pipeline workflow named after every product
-# the push changes (<product>.yml), handing it the test suite's run id: MyType's pipeline gates on it, the
-# others gate on their own projects and only use it to know the run is a push (PMC-6769). A product whose dispatch
-# fails does not stop the others; the run fails at the end.
+# Every push to atex-products/mytype lands here (its on-push.yml). The router knows no product: it checks once that
+# the commit message names its Jira ticket, starts the push's test suite (lint and tests of every project, Nx cached)
+# when the push changes MyType, the only pipeline that awaits it, and dispatches the pipeline workflow named after
+# every product the push changes (<product>.yml), handing it the test suite's run id, or `none` when it started
+# none: MyType's pipeline gates on it, the others gate on their own projects and only use it to know the run is a
+# push (PMC-6769, PMC-7052). A product whose dispatch fails does not stop the others; the run fails at the end.
 # The products come from the Nx graph (shared/build/scripts/products/affected-products.mjs in mytype).
 on:
   workflow_dispatch:
@@ -53,15 +53,6 @@ jobs:
             git fetch origin "$GIT_SHA"
             git checkout -B "$GIT_BRANCH" "$GIT_SHA"
           fi
-
-      - name: Start the test suite
-        id: test-suite
-        env:
-          GIT_BRANCH: ${{ inputs.GIT_BRANCH }}
-        run: |
-          bash ./shared/build/scripts/test-suite/dispatch.sh
-          echo "run-id=$(cat test_suite_run_id.txt)" >> "$GITHUB_OUTPUT"
-          rm test_suite_run_id.txt
 
       # Same Node policy as manual-build.yml: .nvmrc, floored at the oldest LTS we build on.
       - name: Resolve Node version
@@ -126,6 +117,19 @@ jobs:
           echo "products: $list"
           echo "list=$list" >> "$GITHUB_OUTPUT"
 
+      # MyType's gate, started only for a push that changes MyType: no other pipeline awaits it (they gate on their own
+      # projects), and a push that changes no project of MyType would hold a runner for a run nobody reads. It starts
+      # after the commit message is checked, so a rejected message starts none.
+      - name: Start the test suite
+        id: test-suite
+        if: contains(fromJSON(steps.products.outputs.list), 'mytype')
+        env:
+          GIT_BRANCH: ${{ inputs.GIT_BRANCH }}
+        run: |
+          bash ./shared/build/scripts/test-suite/dispatch.sh
+          echo "run-id=$(cat test_suite_run_id.txt)" >> "$GITHUB_OUTPUT"
+          rm test_suite_run_id.txt
+
       # Every product is dispatched even when another one fails; the failures are collected and fail the run at
       # the end. The pipeline workflows are listed once: a product without one is a warning (it has no pipeline
       # yet), while any other answer of GitHub, a 404 of the dispatch included, is a failure.
@@ -135,13 +139,13 @@ jobs:
         env:
           PRODUCTS: ${{ steps.products.outputs.list }}
           GIT_BRANCH: ${{ inputs.GIT_BRANCH }}
-          TEST_SUITE_RUN_ID: ${{ steps.test-suite.outputs.run-id }}
+          TEST_SUITE_RUN_ID: ${{ steps.test-suite.outputs.run-id || 'none' }}
           API: https://api.github.com/repos/${{ github.repository }}/actions/workflows
         run: |
           sha=$(git rev-parse HEAD)
           products=$(echo "$PRODUCTS" | jq -r '.[]')
           if [ -z "$products" ]; then
-            echo "::notice::the push changes no product: tests only"
+            echo "::notice::the push changes no product: nothing to test or build"
             exit 0
           fi
           curl -sS --fail-with-body -H "Accept: application/vnd.github+json" -H "Authorization: Bearer $GH_PASSWORD" \
@@ -178,13 +182,3 @@ jobs:
             echo "::error::not dispatched:$failed"
             exit 1
           fi
-
-      # A rejected commit message leaves the suite started above holding a runner for a push that goes no
-      # further. Only that failure cancels it: after any other one (a product that did not dispatch) the
-      # pipelines of the other products may be awaiting it.
-      - name: Stop the test suite of a rejected commit message
-        if: failure() && steps.jira.outcome == 'failure'
-        env:
-          GH_TOKEN: ${{ secrets.GH_PASSWORD }}
-          RUN_ID: ${{ steps.test-suite.outputs.run-id }}
-        run: gh run cancel "$RUN_ID" -R "$GITHUB_REPOSITORY" || true

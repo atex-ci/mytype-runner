@@ -7,11 +7,12 @@ name: product-pipeline
 # Gate, then the deploy the environment file describes. A push deploys (to the product's default environment) only
 # on main; on any other branch the run is the gate alone. A manual deploy (no TEST_SUITE_RUN_ID) deploys any branch to
 # the chosen environment.
-# The gate lints and tests the product's own projects, the ones it is made of and built on
+# The gate lints, tests and builds the product's own projects, the ones it is made of and built on
 # (shared/build/scripts/products/projects-of.mjs), and nothing else: a red test of another product does not hold
 # this deploy, and the push's full test suite, which reports and gates MyType, is neither started nor awaited
 # (PMC-6769). A branch older than that script gates as before: it awaits the push's suite (TEST_SUITE_RUN_ID), or
-# starts one for a manual deploy.
+# starts one for a manual deploy or a push whose router started none (TEST_SUITE_RUN_ID `none`, PMC-7052).
+# A push for a product that has no environment yet (no apps/<PRODUCT>/deploy/*.env) is the gate alone.
 # OPERATION, as in manual-build.yml: `full` (the default, and what a push is) tests then deploys, `deploy` is the
 # plain deploy of a manual run: nothing is tested, the environment is read and deployed. A push (TEST_SUITE_RUN_ID)
 # is always gated, whatever its OPERATION.
@@ -32,6 +33,8 @@ on:
       GIT_SHA:
         type: string
         default: ''
+      # The push's test suite run, `none` for a push whose router started none (it changes nothing of MyType, the
+      # only pipeline that awaits it), empty for a manual deploy: anything but empty means the run is a push.
       TEST_SUITE_RUN_ID:
         type: string
         default: ''
@@ -169,11 +172,19 @@ jobs:
           PROJECTS: ${{ steps.projects.outputs.list }}
         run: bash shared/build/scripts/test-suite/run-tests.sh test "$PROJECTS"
 
+      # The product's build, on a branch too: a build that breaks is found by its push, not by the deploy from main.
+      # The projects already linted and tested are a cache hit where the push did not change them.
+      - name: Build
+        if: steps.mode.outputs.mode == 'projects'
+        env:
+          PROJECTS: ${{ steps.projects.outputs.list }}
+        run: npx nx run-many --target=build --parallel --projects="$PROJECTS"
+
       # A branch older than the scripts: a push arrives with the suite its router started (TEST_SUITE_RUN_ID), a
-      # manual deploy starts the suite itself, as manual-build.yml does.
+      # manual deploy, or a push whose router started none, starts the suite itself, as manual-build.yml does.
       - name: Start the test suite
         id: test-suite
-        if: steps.mode.outputs.mode == 'suite' && inputs.TEST_SUITE_RUN_ID == ''
+        if: steps.mode.outputs.mode == 'suite' && (inputs.TEST_SUITE_RUN_ID == '' || inputs.TEST_SUITE_RUN_ID == 'none')
         env:
           GIT_BRANCH: ${{ inputs.GIT_BRANCH }}
         run: |
@@ -187,14 +198,22 @@ jobs:
           TEST_SUITE_RUN_ID: ${{ steps.test-suite.outputs.run-id || inputs.TEST_SUITE_RUN_ID }}
         run: bash ./shared/build/scripts/test-suite/await.sh "$TEST_SUITE_RUN_ID"
 
+      # No target, no deploy job: a push for a product with no environment at all ends with its gate. A missing file
+      # of a product that has others, or of a manual deploy, stays an error.
       - name: Read the environment
         id: environment
+        env:
+          PUSH: ${{ inputs.TEST_SUITE_RUN_ID != '' }}
         run: |
           if [[ ! "$ENVIRONMENT" =~ ^[a-z]([a-z0-9-]{0,39}[a-z0-9])$ ]]; then
             echo "::error::'$ENVIRONMENT' is not an environment name"
             exit 1
           fi
           file="apps/$PRODUCT/deploy/$ENVIRONMENT.env"
+          if [ ! -f "$file" ] && [ "$PUSH" = true ] && ! compgen -G "apps/$PRODUCT/deploy/*.env" > /dev/null; then
+            echo "::notice::$PRODUCT has no environment yet (apps/$PRODUCT/deploy/): the gate is the whole run"
+            exit 0
+          fi
           if [ ! -f "$file" ]; then
             echo "::error::$file does not exist on this branch"
             exit 1
