@@ -73,6 +73,8 @@ concurrency:
 jobs:
   main:
     runs-on: ubuntu-latest
+    # Above await.sh's 90 minutes of waiting for the test suite, plus the build and the deploy (PMC-7058).
+    timeout-minutes: 120
     env: # all these values are stored in the .env file used by the upgrade process
       SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
       LOGTAIL_AUTH_TOKEN: ${{ secrets.LOGTAIL_AUTH_TOKEN }}

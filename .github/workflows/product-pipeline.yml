@@ -64,6 +64,8 @@ jobs:
   # the product's projects, as the test suite does: it holds no secret the suite does not hold.
   gate:
     runs-on: ubuntu-latest
+    # Above await.sh's 90 minutes, which a branch older than run-tests.sh still waits (PMC-7058).
+    timeout-minutes: 120
     outputs:
       file: ${{ steps.environment.outputs.file }}
       target: ${{ steps.environment.outputs.target }}
