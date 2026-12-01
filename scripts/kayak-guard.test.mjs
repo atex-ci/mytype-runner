@@ -15,7 +15,10 @@ import {
   REPO,
   revertMessage,
   revertTip,
+  settings,
 } from './kayak-guard.mjs'
+
+settings.pullsRetryMs = 0
 
 const APPROVERS = ['minnature']
 const author = (login) => ({ user: { login } })
@@ -113,7 +116,7 @@ describe('offendingCommits', () => {
     commit('apps/kayak/page.ts', 'page\n', 'elsewhere')
     const api = fakeApi({
       ...pullsOf({ [approved]: pr(1, 'dev', 'h1', approved) }),
-      [`/repos/${REPO}/pulls/1/reviews?per_page=100`]: [review('minnature', 'APPROVED', 'h1')],
+      [`/repos/${REPO}/pulls/1/reviews?per_page=100&page=1`]: [review('minnature', 'APPROVED', 'h1')],
     })
     const offending = await offendingCommits({ git, api, sha: 'HEAD', since, approvers: APPROVERS })
     assert.deepEqual(offending, [{ sha: direct, pr: undefined }])
@@ -138,6 +141,21 @@ describe('offendingCommits', () => {
     assert.deepEqual(
       offending.map(({ sha }) => sha),
       [unapproved, forged],
+    )
+  })
+
+  it('does not take for a revert one that names a commit off the branch, which removed what it brings in', async () => {
+    git(['checkout', '-q', '-b', 'side'])
+    commit(`${PATH}/payload.ts`, 'payload\n', 'side: add the payload')
+    git(['rm', '-q', `${PATH}/payload.ts`])
+    git(['commit', '-q', '-m', 'side: remove the payload'])
+    const removal = git(['rev-parse', 'HEAD'])
+    git(['checkout', '-q', 'main'])
+    const landed = commit(`${PATH}/payload.ts`, 'payload\n', `This reverts commit ${removal}.`)
+    const offending = await offendingCommits({ git, api: fakeApi(), sha: 'HEAD', since, approvers: APPROVERS })
+    assert.deepEqual(
+      offending.map(({ sha }) => sha),
+      [landed],
     )
   })
 
@@ -219,6 +237,45 @@ describe('guardBranch', () => {
     assert.match(posts[1].body.body, /^@minnature @pusher: [^\n]* its revert conflicts: pull request #9/)
   })
 
+  it('creates nothing again for a conflicting revert whose pull request is open, and fails', async () => {
+    const unapproved = commit(`${PATH}/rates.ts`, 'export const rate = 3\n', 'unapproved')
+    const approved = commit(`${PATH}/rates.ts`, 'export const rate = 4\n', 'approved on top')
+    pushMain()
+    const head = `kayak-financial-guard/revert-${unapproved.slice(0, 10)}`
+    git(['push', '-q', 'origin', `${approved}:refs/heads/${head}`])
+    const api = fakeApi({
+      ...pullsOf({ [approved]: pr(8, 'minnature', 'h8', approved) }),
+      [`/repos/${REPO}/pulls?head=atex-products:${head}&state=open`]: [{ number: 9 }],
+    })
+    assert.equal(await guardBranch({ git, api, branch: 'main', sha: approved, config: { ...config, since } }), false)
+    assert.deepEqual(
+      api.calls.filter(({ method }) => method === 'POST'),
+      [],
+    )
+    assert.equal(git(['ls-remote', origin, `refs/heads/${head}`]).split('\t')[0], approved)
+  })
+
+  it('asks for the pull request of a commit once more before taking it for a direct push', async () => {
+    const merged = commit(`${PATH}/rates.ts`, 'export const rate = 2\n', 'approved (#4)')
+    let asked = 0
+    const api = fakeApi({
+      [`/repos/${REPO}/commits/${merged}/pulls`]: () => (++asked === 1 ? [] : [pr(4, 'minnature', 'h4', merged)]),
+    })
+    assert.deepEqual(await offendingCommits({ git, api, sha: 'HEAD', since, approvers: APPROVERS }), [])
+    assert.equal(asked, 2)
+  })
+
+  it('reads every page of reviews', async () => {
+    const merged = commit(`${PATH}/rates.ts`, 'export const rate = 2\n', 'approved (#4)')
+    const others = Array.from({ length: 100 }, () => review('someone', 'COMMENTED', 'h4'))
+    const api = fakeApi({
+      ...pullsOf({ [merged]: pr(4, 'dev', 'h4', merged) }),
+      [`/repos/${REPO}/pulls/4/reviews?per_page=100&page=1`]: others,
+      [`/repos/${REPO}/pulls/4/reviews?per_page=100&page=2`]: [review('minnature', 'APPROVED', 'h4')],
+    })
+    assert.deepEqual(await offendingCommits({ git, api, sha: 'HEAD', since, approvers: APPROVERS }), [])
+  })
+
   it('takes the tip as it is when another run reverted meanwhile', async () => {
     commit(`${PATH}/rates.ts`, 'export const rate = 3\n', 'unapproved')
     git(['revert', '--no-edit', 'HEAD'])
@@ -254,7 +311,7 @@ describe('prStatus', () => {
     const approved = fakeApi({
       [`/repos/${REPO}/pulls/5`]: pr(5, 'dev', 'h5'),
       [`/repos/${REPO}/pulls/5/files?per_page=100&page=1`]: files,
-      [`/repos/${REPO}/pulls/5/reviews?per_page=100`]: [review('minnature', 'APPROVED', 'h5')],
+      [`/repos/${REPO}/pulls/5/reviews?per_page=100&page=1`]: [review('minnature', 'APPROVED', 'h5')],
     })
     assert.equal((await prStatus({ api: approved, statusApi: fakeApi(), number: 5, config })).state, 'success')
   })

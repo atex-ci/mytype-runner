@@ -24,17 +24,18 @@ on:
         required: false
         default: ''
       GUARDED_BRANCH:
-        description: 'branch the kayak-financial guard checks and reverts (another one only to prove the guard on a throwaway branch)'
+        description: 'another branch for the kayak-financial guard to check and revert, beside main, which it always checks (only to prove the guard on a throwaway branch)'
         required: false
         default: main
 
 run-name: >
   route · ${{ inputs.GIT_BRANCH }}
 
-# A newer push to a branch replaces the routing of its older one; a push to main (the guarded branch) is never
-# cancelled.
+# A newer push to a branch replaces the routing of its older one; a push to main, or to the branch the guard is proved
+# on, is never cancelled. Main is named here and in the guard's condition, never only through GUARDED_BRANCH: a mytype
+# pull request can change the payload on-push.yml sends, and must not take main out of the guard that way.
 concurrency:
-  group: route-${{ inputs.GIT_BRANCH == inputs.GUARDED_BRANCH && github.run_id || inputs.GIT_BRANCH }}
+  group: route-${{ (inputs.GIT_BRANCH == 'main' || inputs.GIT_BRANCH == inputs.GUARDED_BRANCH) && github.run_id || inputs.GIT_BRANCH }}
   cancel-in-progress: true
 
 jobs:
@@ -48,7 +49,7 @@ jobs:
   # tip moved is read again. The approvers list and this job live here, where a mytype pull request cannot change
   # them.
   kayak-guard:
-    if: inputs.GIT_BRANCH == inputs.GUARDED_BRANCH
+    if: inputs.GIT_BRANCH == 'main' || inputs.GIT_BRANCH == inputs.GUARDED_BRANCH
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:

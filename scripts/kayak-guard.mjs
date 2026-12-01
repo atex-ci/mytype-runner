@@ -6,7 +6,8 @@
 // A commit that touches the path, on the branch's first-parent line after the baseline (kayak-financial-guard/since),
 // is fine when:
 // - it is a revert: replaying `git revert` of the commits its "This reverts commit <sha>." lines name onto its parent
-//   gives exactly its tree under the path (whoever wrote it), and none of them is itself a revert (re-landing a
+//   gives exactly its tree under the path (whoever wrote it), and each of them is a commit met before it on that same
+//   line, not itself a revert (a side branch's commit could have removed what its revert brings in, and re-landing a
 //   reverted change needs an approval like any change);
 // - or it is the squash commit of a merged pull request whose author is listed, or whose final head commit a listed
 //   person approved (their last review that is not a comment is an approval of that commit).
@@ -76,12 +77,31 @@ export const approvalOf = (pr, reviews, approvers) => {
   return approval && `${approval.user.login} (review)`
 }
 
+export const settings = { pullsRetryMs: 5000 }
+
+// GitHub may not have linked a squash commit to its pull request yet, seconds after the merge: an empty answer is
+// asked again once before the commit counts as a direct push.
 const pullRequestOf = async (api, sha) => {
-  const prs = await api(`/repos/${REPO}/commits/${sha}/pulls`)
-  return prs.find((pr) => pr.merged_at && pr.merge_commit_sha === sha)
+  for (const wait of [0, settings.pullsRetryMs]) {
+    await new Promise((resolve) => setTimeout(resolve, wait))
+    const prs = await api(`/repos/${REPO}/commits/${sha}/pulls`)
+    if (prs.length > 0) {
+      return prs.find((pr) => pr.merged_at && pr.merge_commit_sha === sha)
+    }
+  }
+  return undefined
 }
 
-const reviewsOf = (api, number) => api(`/repos/${REPO}/pulls/${number}/reviews?per_page=100`)
+const reviewsOf = async (api, number) => {
+  const reviews = []
+  for (let page = 1; ; page++) {
+    const batch = await api(`/repos/${REPO}/pulls/${number}/reviews?per_page=100&page=${page}`)
+    reviews.push(...batch)
+    if (batch.length < 100) {
+      return reviews
+    }
+  }
+}
 
 const subtree = (git, treeish) => {
   try {
@@ -110,9 +130,11 @@ export const revertTree = (git, tree, shas, keepConflicts = false) => {
   return result
 }
 
-const isRevert = (git, sha, named, reverts) =>
+// `checked`: the commits the walk met before this one, none of them a revert. A commit off the branch's line (a side
+// branch's) is never one: reverting a commit that removed something would bring it in unapproved.
+const isRevert = (git, sha, named, checked) =>
   named.length > 0 &&
-  !named.some((target) => reverts.has(target)) &&
+  named.every((target) => checked.has(target)) &&
   revertTree(git, `${sha}^`, named) !== undefined &&
   subtree(git, revertTree(git, `${sha}^`, named)) === subtree(git, sha)
 
@@ -122,16 +144,16 @@ export const offendingCommits = async ({ git, api, sha, since, approvers }) => {
   const touching = git(['log', '--first-parent', '--reverse', '--format=%H', `${since}..${sha}`, '--', PATH])
     .split('\n')
     .filter(Boolean)
-  const reverts = new Set()
+  const checked = new Set()
   const reverted = new Set()
   const unapproved = []
   for (const commit of touching) {
     const named = revertedBy(git(['log', '-1', '--format=%B', commit]))
-    if (isRevert(git, commit, named, reverts)) {
-      reverts.add(commit)
+    if (isRevert(git, commit, named, checked)) {
       named.forEach((target) => reverted.add(target))
       continue
     }
+    checked.add(commit)
     const pr = await pullRequestOf(api, commit)
     const approval = pr && approvalOf(pr, await reviewsOf(api, pr.number), approvers)
     console.log(`${commit} ${pr ? `#${pr.number}` : 'no pull request'}: ${approval ? `approved by ${approval}` : 'not approved'}`)
@@ -199,6 +221,13 @@ export const revertTip = async ({ git, api, branch, since, approvers, attempts =
     )
     if (conflicts) {
       const head = `kayak-financial-guard/revert-${shas[0].slice(0, 10)}`
+      if (git(['ls-remote', 'origin', `refs/heads/${head}`])) {
+        const [open] = await api(`/repos/${REPO}/pulls?head=${REPO.split('/')[0]}:${head}&state=open`)
+        if (!open) {
+          throw new Error(`branch ${head} exists with no open pull request: merge a revert of ${shas.join(', ')} by hand`)
+        }
+        return { offending, revert: { pushed: false, pr: open.number, existing: true } }
+      }
       git(['push', '-q', 'origin', `${commit}:refs/heads/${head}`])
       const pr = await api(`/repos/${REPO}/pulls`, {
         method: 'POST',
@@ -232,6 +261,10 @@ export const guardBranch = async ({ git, api, branch, sha, config }) => {
   const { offending: atTip, revert } = await revertTip({ git, api, branch, since, approvers })
   if (!revert) {
     console.log(`the tip of ${branch} has them reverted already`)
+    return false
+  }
+  if (revert.existing) {
+    console.log(`::error::the revert conflicts and waits in https://github.com/${REPO}/pull/${revert.pr}`)
     return false
   }
   console.log(revert.pushed ? `reverted by ${revert.sha}` : `the revert conflicts: pull request #${revert.pr}`)
