@@ -153,17 +153,21 @@ export const revertMessage = (shas) =>
 
 const mentions = (logins) => [...new Set(logins.filter(Boolean))].map((login) => `@${login}`).join(' ')
 
+// One line per paragraph: a comment shows every line break.
 const commentBody = ({ approvers, merger, revert }) =>
   [
-    `${mentions([...approvers, merger])}: this change under \`${PATH}\` reached the branch without the approval of a`,
-    'kayak-financial approver, so Kayak was not deployed with it, and',
-    revert.pushed
-      ? `it was reverted by ${revert.sha}.`
-      : `its revert conflicts: pull request #${revert.pr} reverts it and needs its conflicts resolved, then merging.`,
-    '',
-    'To land it again: open a new pull request that brings it back (for example `git revert <the revert commit>` on a',
-    'new branch), have a kayak-financial approver approve its final commit (or be its author), then merge it.',
-  ].join('\n')
+    [
+      `${mentions([...approvers, merger])}: this change under \`${PATH}\` reached the branch without the approval of a`,
+      'kayak-financial approver, so Kayak was not deployed with it, and',
+      revert.pushed
+        ? `it was reverted by ${revert.sha}.`
+        : `its revert conflicts: pull request #${revert.pr} reverts it and needs its conflicts resolved, then merging.`,
+    ].join(' '),
+    [
+      'To land it again: open a new pull request that brings it back (for example `git revert <the revert commit>` on',
+      'a new branch), have a kayak-financial approver approve its final commit (or be its author), then merge it.',
+    ].join(' '),
+  ].join('\n\n')
 
 const comment = async (api, { sha, pr }, body) => {
   if (pr) {

@@ -216,7 +216,7 @@ describe('guardBranch', () => {
       [`/repos/${REPO}/pulls`, `/repos/${REPO}/commits/${unapproved}/comments`],
     )
     assert.equal(posts[0].body.head, head)
-    assert.match(posts[1].body.body, /^@minnature @pusher: .*\n.*\nits revert conflicts: pull request #9/)
+    assert.match(posts[1].body.body, /^@minnature @pusher: [^\n]* its revert conflicts: pull request #9/)
   })
 
   it('takes the tip as it is when another run reverted meanwhile', async () => {
