@@ -1,0 +1,5 @@
+# The kayak-financial approvers (PMC-7078): the GitHub logins, one per line, whose approval of a pull request's final
+# head commit lets a change under shared/kayak-financial of atex-products/mytype stay on main. A pull request whose
+# author is listed counts as approved. Read by scripts/kayak-guard.mjs: the router's guard and mytype's pull request
+# status. A change here takes effect with the next push to mytype (or the next pull request event).
+minnature

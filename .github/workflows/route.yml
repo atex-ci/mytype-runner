@@ -7,6 +7,8 @@ name: route
 # none: MyType's pipeline gates on it, the others gate on their own projects and only use it to know the run is a
 # push (PMC-6769, PMC-7052). A product whose dispatch fails does not stop the others; the run fails at the end.
 # The products come from the Nx graph (shared/build/scripts/products/affected-products.mjs in mytype).
+# A push to the guarded branch (main) first passes the kayak-financial guard (PMC-7078, scripts/kayak-guard.mjs): a
+# change under shared/kayak-financial that no listed person approved is reverted, and Kayak is not dispatched.
 on:
   workflow_dispatch:
     inputs:
@@ -21,17 +23,58 @@ on:
         description: 'commit before the push (github.event.before): what a push to main is compared with'
         required: false
         default: ''
+      GUARDED_BRANCH:
+        description: 'another branch for the kayak-financial guard to check and revert, beside main, which it always checks (only to prove the guard on a throwaway branch)'
+        required: false
+        default: main
 
 run-name: >
   route · ${{ inputs.GIT_BRANCH }}
 
-# A newer push to a branch replaces the routing of its older one; a main push is never cancelled.
+# A newer push to a branch replaces the routing of its older one; a push to main, or to the branch the guard is proved
+# on, is never cancelled. Main is named here and in the guard's condition, never only through GUARDED_BRANCH: a mytype
+# pull request can change the payload on-push.yml sends, and must not take main out of the guard that way.
 concurrency:
-  group: route-${{ inputs.GIT_BRANCH == 'main' && github.run_id || inputs.GIT_BRANCH }}
+  group: route-${{ (inputs.GIT_BRANCH == 'main' || inputs.GIT_BRANCH == inputs.GUARDED_BRANCH) && github.run_id || inputs.GIT_BRANCH }}
   cancel-in-progress: true
 
 jobs:
+  # The kayak-financial guard (PMC-7078): mytype is on GitHub's Free plan, where a private repository has no branch
+  # protection, so a change under shared/kayak-financial is checked once it is on main. Every commit touching it since
+  # kayak-financial-guard/since needs the approval of a person in kayak-financial-guard/approvers (or one of them as
+  # the pull request's author), or a revert after it. A push that brings an unapproved change fails this job, which
+  # holds Kayak's pipeline, reverts the change on main's tip with a normal commit (whose push is routed like any
+  # other) and comments on the pull request; a revert that conflicts becomes a revert pull request. Two runs that
+  # find the same change push one revert: each reads the tip again before pushing, and a push refused because the
+  # tip moved is read again. The approvers list and this job live here, where a mytype pull request cannot change
+  # them.
+  kayak-guard:
+    if: inputs.GIT_BRANCH == 'main' || inputs.GIT_BRANCH == inputs.GUARDED_BRANCH
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: runner
+
+      - name: Check the kayak-financial approvals
+        env:
+          GH_TOKEN: ${{ secrets.GH_PASSWORD }}
+          GIT_BRANCH: ${{ inputs.GIT_BRANCH }}
+          GIT_SHA: ${{ inputs.GIT_SHA }}
+          REPO_URL: https://${{ github.repository_owner }}:${{ secrets.GH_PASSWORD }}@github.com/atex-products/mytype.git
+        run: |
+          git clone -q --filter=blob:none --no-checkout "$REPO_URL" mytype
+          git -C mytype config user.name 'github-actions[bot]'
+          git -C mytype config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          sha=${GIT_SHA:-$(git -C mytype rev-parse "origin/$GIT_BRANCH")}
+          git -C mytype fetch -q origin "$sha"
+          REPO_DIR=mytype GIT_SHA=$sha node runner/scripts/kayak-guard.mjs branch
+
   route:
+    needs: kayak-guard
+    # Also when the guard failed or did not run (a branch it does not check): it holds Kayak only.
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     env:
       GH_PASSWORD: ${{ secrets.GH_PASSWORD }}
@@ -135,8 +178,11 @@ jobs:
       # yet), while any other answer of GitHub, a 404 of the dispatch included, is a failure.
       # A product with an e2e suite (<product>-e2e.yml, contributor-e2e.yml) gets it dispatched beside its pipeline,
       # which it does not gate; a failed dispatch of it is collected like the pipeline's.
+      # Kayak is not dispatched when the kayak-financial guard ran and did not pass (an unapproved change, or the guard
+      # itself failing): its pipeline would deploy the change from main.
       - name: Dispatch the product pipelines
         env:
+          GUARD: ${{ needs.kayak-guard.result }}
           PRODUCTS: ${{ steps.products.outputs.list }}
           GIT_BRANCH: ${{ inputs.GIT_BRANCH }}
           TEST_SUITE_RUN_ID: ${{ steps.test-suite.outputs.run-id || 'none' }}
@@ -152,6 +198,11 @@ jobs:
             "$API?per_page=100" -o workflows.json
           failed=""
           for product in $products; do
+            if [ "$product" = kayak ] && [ "$GUARD" != success ] && [ "$GUARD" != skipped ]; then
+              echo "::error::kayak not dispatched: the kayak-financial guard answered $GUARD"
+              failed="$failed kayak(guard)"
+              continue
+            fi
             if ! jq -e --arg path ".github/workflows/$product.yml" '.workflows[] | select(.path == $path)' workflows.json > /dev/null; then
               echo "::warning::product $product has no pipeline yet ($product.yml): not built"
               continue
