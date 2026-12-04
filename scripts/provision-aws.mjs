@@ -1,0 +1,295 @@
+#!/usr/bin/env node
+
+// What the `secrets` job of install-product.yml creates in the AWS account of the rack before it sets the app's
+// variables, for an environment file with PROVISION (the installer writes it for the types a product provisions):
+//   bucket    the stack <environment>-resources of cloudformation/environment-resources.yaml: the bucket
+//             <rack>-<environment>-files, with the CORS rule of the portal's uploads, and the managed policy the app
+//             reads it with, attached to the app's role as its IamPolicy (no access key);
+//   database  the environment's role and database, of the same name, with its `keycloak` schema, on the Postgres the
+//             racks of the rack's VPC share (the Aurora cluster tagged atex:racks-postgres=true), created through the
+//             RDS Data API as its `provisioner` role; the DATABASE_URL is kept in Secrets Manager as
+//             racks-postgres/<cluster>/<database>, so a rerun reuses it.
+// The job assumes the role of cloudformation/install-role.yaml of the rack's account first (`role` prints it for the
+// workflow). A rerun of a failed install creates only what is missing.
+//
+//   ENV_FILE_CONTENT=<base64> node scripts/provision-aws.mjs role    role=<arn> and region=<region> for $GITHUB_OUTPUT
+import { spawnSync } from 'node:child_process'
+import { randomBytes } from 'node:crypto'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { maskCommand } from './decrypt-secrets.mjs'
+import { parseEnvFile } from './env-file.mjs'
+
+export const RESOURCES = ['bucket', 'database']
+
+// The variables of the app each resource sets (apps/installer PROVISIONED_VARIABLES of atex-products/mytype)
+export const PROVISIONED_VARIABLES = {
+  bucket: ['S3_BUCKET', 'S3_REGION', 'MEDIA_UPLOAD_ORIGINS'],
+  database: ['DATABASE_URL'],
+}
+
+// The role of cloudformation/install-role.yaml in the account of each rack whose environments are provisioned
+export const INSTALL_ROLES = {
+  'atex-development/atex-dev': {
+    role: 'arn:aws:iam::614675827434:role/mytype-runner-install',
+    region: 'eu-west-1',
+  },
+}
+
+export const RACKS_POSTGRES_TAG = 'atex:racks-postgres'
+
+const TEMPLATE = fileURLToPath(new URL('../cloudformation/environment-resources.yaml', import.meta.url))
+const PUBLIC_URL_ENTRY = /^[A-Z][A-Z0-9_]*:([a-z][a-z0-9-]*)/
+
+const fail = (message) => {
+  throw new Error(message)
+}
+
+/** What the environment file asks the install to create: none, or some of RESOURCES. */
+export const provisionList = ({ PROVISION: list = '' }) => {
+  const asked = list
+    .split(',')
+    .map((resource) => resource.trim())
+    .filter((resource) => resource !== '')
+  const unknown = asked.filter((resource) => !RESOURCES.includes(resource))
+  if (unknown.length > 0) {
+    fail(`PROVISION names what the install cannot create: ${unknown.join(', ')} (it creates ${RESOURCES.join(', ')})`)
+  }
+  return asked
+}
+
+/** The role and the region of the rack's account, for an environment that has something to provision. */
+export const installRoleFor = (config) => {
+  if (provisionList(config).length === 0) {
+    return undefined
+  }
+  return (
+    INSTALL_ROLES[config.CONVOX_RACK] ??
+    fail(`The install provisions nothing on ${config.CONVOX_RACK}: INSTALL_ROLES of scripts/provision-aws.mjs has no role for it`)
+  )
+}
+
+/** The stack of a rack, its name after the organization's. */
+export const rackStack = (rack) => rack.split('/').at(-1)
+
+/** The bucket of an environment: unique in S3, so it starts with the rack. */
+export const bucketName = (rack, app) => `${rackStack(rack)}-${app}-files`
+
+/** The role and the database of an environment: its name, with underscores. */
+export const databaseName = (app) => app.replaceAll('-', '_')
+
+/**
+ * The origin the browser uploads from: the URL Convox gives the service of the environment's first public URL
+ * (PUBLIC_URLS, the portal's), <app>-<service>.<the rack's router host>, lowercased as a browser sends it.
+ */
+export const uploadOrigin = ({ PUBLIC_URLS: list = '' }, app, routerHost) => {
+  const service = PUBLIC_URL_ENTRY.exec(list.split(',')[0]?.trim() ?? '')?.[1]
+  if (!service) {
+    fail('PUBLIC_URLS names no service: the bucket has no origin to allow')
+  }
+  return `https://${app}-${service}.${routerHost}`.toLowerCase()
+}
+
+const outputsOf = (stack) =>
+  Object.fromEntries((stack?.Outputs ?? []).map(({ OutputKey, OutputValue }) => [OutputKey, OutputValue]))
+
+/** The rack's router host and VPC, from its stack. */
+const rackOf = (aws, rack) => {
+  const outputs = outputsOf(aws.json(['cloudformation', 'describe-stacks', '--stack-name', rackStack(rack)]).Stacks[0])
+  return { routerHost: outputs.RouterHost ?? fail(`The stack of ${rack} has no RouterHost`), vpc: outputs.Vpc }
+}
+
+/** The stack of the environment's bucket and policy, created or brought up to date. */
+const provisionBucket = (aws, { config, app, product, routerHost }) => {
+  const stack = `${app}-resources`
+  const bucket = bucketName(config.CONVOX_RACK, app)
+  aws.run([
+    'cloudformation',
+    'deploy',
+    '--stack-name',
+    stack,
+    '--template-file',
+    TEMPLATE,
+    '--capabilities',
+    'CAPABILITY_NAMED_IAM',
+    '--no-fail-on-empty-changeset',
+    '--parameter-overrides',
+    `Environment=${app}`,
+    `BucketName=${bucket}`,
+    `UploadOrigin=${uploadOrigin(config, app, routerHost)}`,
+    '--tags',
+    `Product=${product}`,
+    `Environment=${app}`,
+    'ManagedBy=mytype-runner',
+  ])
+  const outputs = outputsOf(aws.json(['cloudformation', 'describe-stacks', '--stack-name', stack]).Stacks[0])
+  return { bucket: outputs.BucketName, policyArn: outputs.PolicyArn }
+}
+
+/** The racks' Postgres of the VPC: the one cluster tagged atex:racks-postgres=true in it. */
+const racksPostgres = (aws, vpc) => {
+  const tagged = aws
+    .json(['rds', 'describe-db-clusters'])
+    .DBClusters.filter(({ TagList = [] }) => TagList.some(({ Key, Value }) => Key === RACKS_POSTGRES_TAG && Value === 'true'))
+  const inVpc = tagged.filter(
+    ({ DBSubnetGroup }) =>
+      aws.json(['rds', 'describe-db-subnet-groups', '--db-subnet-group-name', DBSubnetGroup]).DBSubnetGroups[0]
+        ?.VpcId === vpc
+  )
+  if (inVpc.length !== 1) {
+    fail(`${inVpc.length} Aurora clusters tagged ${RACKS_POSTGRES_TAG}=true in ${vpc}: one is needed`)
+  }
+  return inVpc[0]
+}
+
+/** The secret's value, or undefined when there is no such secret. */
+const secretValue = (aws, id) => {
+  const found = aws.tryJson(['secretsmanager', 'describe-secret', '--secret-id', id])
+  return found && JSON.parse(aws.json(['secretsmanager', 'get-secret-value', '--secret-id', id]).SecretString)
+}
+
+/**
+ * The environment's role, database and keycloak schema, each created if missing, with the password of its secret
+ * (made first, so a failed run leaves nothing behind it cannot pick up again). Returns the DATABASE_URL.
+ */
+const provisionDatabase = (aws, { app, product, vpc, log }) => {
+  const cluster = racksPostgres(aws, vpc)
+  const id = cluster.DBClusterIdentifier
+  const database = databaseName(app)
+  const provisioner = aws.json(['secretsmanager', 'describe-secret', '--secret-id', `racks-postgres/${id}/provisioner`])
+  const name = `racks-postgres/${id}/${database}`
+
+  const sql = (db, statement) =>
+    aws.jsonWithFile(['rds-data', 'execute-statement'], {
+      resourceArn: cluster.DBClusterArn,
+      secretArn: provisioner.ARN,
+      database: db,
+      sql: statement,
+    })
+  const exists = (statement) => sql('postgres', statement).records[0][0].longValue > 0
+
+  let secret = secretValue(aws, name)
+  const roleExists = exists(`SELECT count(*) FROM pg_roles WHERE rolname = '${database}'`)
+  if (roleExists && !secret) {
+    fail(`The role ${database} exists on ${id} without the secret ${name}: it is not this install's`)
+  }
+  if (!secret) {
+    // Hex: nothing to escape in SQL or to encode in a URL
+    const password = randomBytes(24).toString('hex')
+    log(maskCommand(password))
+    const { Endpoint: host, Port: port } = cluster
+    secret = {
+      username: database,
+      password,
+      host,
+      port: String(port),
+      dbname: database,
+      url: `postgres://${database}:${password}@${host}:${port}/${database}`,
+    }
+    aws.runWithFile(['secretsmanager', 'create-secret', '--name', name], {
+      Description: `DATABASE_URL of the Convox app ${app}, created by its install (mytype-runner)`,
+      SecretString: JSON.stringify(secret),
+      Tags: [
+        { Key: 'ManagedBy', Value: 'mytype-runner' },
+        { Key: 'Product', Value: product },
+        { Key: 'Environment', Value: app },
+      ],
+    })
+  }
+  log(maskCommand(secret.password))
+  log(maskCommand(secret.url))
+
+  if (!roleExists) {
+    sql('postgres', `CREATE ROLE ${database} LOGIN PASSWORD '${secret.password}'`)
+  }
+  if (!exists(`SELECT count(*) FROM pg_database WHERE datname = '${database}'`)) {
+    sql('postgres', `CREATE DATABASE ${database} OWNER ${database}`)
+  }
+  sql('postgres', `REVOKE ALL ON DATABASE ${database} FROM PUBLIC`)
+  // Keycloak keeps its tables there and does not create it
+  sql(database, `CREATE SCHEMA IF NOT EXISTS keycloak AUTHORIZATION ${database}`)
+  return secret.url
+}
+
+/**
+ * Creates what PROVISION asks for. Returns the variables to set on the app from it and the policy to attach to the
+ * app's role (undefined without a bucket): nothing for an environment file without PROVISION. `aws` runs the AWS CLI
+ * (awsCli), `log` prints a workflow command.
+ */
+export const provisionAws = ({ config, app, product, aws, log }) => {
+  const asked = provisionList(config)
+  if (asked.length === 0) {
+    return { variables: {}, policyArn: undefined }
+  }
+  const { region } = installRoleFor(config)
+  const { routerHost, vpc } = rackOf(aws, config.CONVOX_RACK)
+  const variables = {}
+  let policyArn
+  if (asked.includes('database')) {
+    variables.DATABASE_URL = provisionDatabase(aws, { app, product, vpc, log })
+  }
+  if (asked.includes('bucket')) {
+    const created = provisionBucket(aws, { config, app, product, routerHost })
+    policyArn = created.policyArn
+    variables.S3_BUCKET = created.bucket
+    variables.S3_REGION = region
+    variables.MEDIA_UPLOAD_ORIGINS = `https://${created.bucket}.s3.${region}.amazonaws.com`
+  }
+  return { variables, policyArn }
+}
+
+/**
+ * The AWS CLI, with the credentials of the environment. A request that carries a secret goes through a file
+ * (--cli-input-json), never on the command line; the command line is printed, never the file.
+ */
+export const awsCli = ({ env = process.env, out = process.stdout, err = process.stderr } = {}) => {
+  const call = (args, { quiet = false } = {}) => {
+    out.write(`+ aws ${args.join(' ')}\n`)
+    const result = spawnSync('aws', [...args, '--output', 'json'], { env, encoding: 'utf8' })
+    if (result.status !== 0) {
+      if (quiet) {
+        return undefined
+      }
+      err.write(result.stderr ?? '')
+      fail('An AWS command of the install failed (see above)')
+    }
+    return result.stdout
+  }
+  const withFile = (args, input) => {
+    const dir = mkdtempSync(join(tmpdir(), 'provision-'))
+    try {
+      writeFileSync(join(dir, 'input.json'), JSON.stringify(input), { mode: 0o600 })
+      return call([...args, '--cli-input-json', `file://${join(dir, 'input.json')}`])
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  }
+  const parsed = (text) => (text ? JSON.parse(text) : {})
+  return {
+    run: (args) => void call(args),
+    json: (args) => parsed(call(args)),
+    tryJson: (args) => {
+      const text = call(args, { quiet: true })
+      return text === undefined ? undefined : parsed(text)
+    },
+    runWithFile: (args, input) => void withFile(args, input),
+    jsonWithFile: (args, input) => parsed(withFile(args, input)),
+  }
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  try {
+    if (process.argv[2] !== 'role') {
+      fail('Usage: provision-aws.mjs role')
+    }
+    const config = parseEnvFile(Buffer.from(process.env.ENV_FILE_CONTENT ?? '', 'base64').toString('utf8'))
+    const found = installRoleFor(config)
+    console.log(`role=${found?.role ?? ''}`)
+    console.log(`region=${found?.region ?? ''}`)
+  } catch (error) {
+    console.error(`::error::${error.message}`)
+    process.exit(1)
+  }
+}

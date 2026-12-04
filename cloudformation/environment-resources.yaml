@@ -1,0 +1,79 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >
+  The AWS resources of one environment of a product installed on a Convox rack (install-product.yml, PROVISION=bucket
+  in its environment file): the bucket of its media, with the CORS rule of the browser's direct uploads, and the
+  managed policy that lets the app read and write it. The install attaches the policy to the app's role
+  (`convox apps params set IamPolicy=...`), so the app uses no access key. Stack <environment>-resources, created and
+  updated by scripts/provision-aws.mjs with the role of cloudformation/install-role.yaml.
+
+Parameters:
+  Environment:
+    Type: String
+    Description: The environment, also the name of its Convox app
+    AllowedPattern: '^[a-z](?:[a-z0-9-]{0,39}[a-z0-9])$'
+  BucketName:
+    Type: String
+    Description: <rack>-<environment>-files, unique in S3
+    AllowedPattern: '^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$'
+  UploadOrigin:
+    Type: String
+    Description: The origin the browser uploads from, the portal's URL
+    AllowedPattern: '^https://[a-z0-9.-]+$'
+
+Resources:
+  # Deleted with the stack: an environment's media go with it. A bucket with objects in it cannot be deleted, so the
+  # one who destroys the environment empties it first.
+  Bucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Ref BucketName
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      # The portal uploads each part with a presigned PUT and reads its ETag to complete the multipart upload
+      CorsConfiguration:
+        CorsRules:
+          - AllowedMethods: [PUT]
+            AllowedOrigins: [!Ref UploadOrigin]
+            AllowedHeaders: ['*']
+            ExposedHeaders: [ETag]
+            MaxAge: 3000
+
+  AccessPolicy:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      ManagedPolicyName: !Sub '${Environment}-access'
+      Path: /mytype-runner/
+      Description: !Sub 'Read and write the bucket of ${Environment}, for its Convox app'
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Action:
+              - s3:ListBucket
+              - s3:ListBucketMultipartUploads
+              - s3:GetBucketLocation
+            Resource: !GetAtt Bucket.Arn
+          - Effect: Allow
+            Action:
+              - s3:GetObject
+              - s3:PutObject
+              - s3:DeleteObject
+              - s3:AbortMultipartUpload
+              - s3:ListMultipartUploadParts
+            Resource: !Sub '${Bucket.Arn}/*'
+
+Outputs:
+  BucketName:
+    Value: !Ref Bucket
+  PolicyArn:
+    Value: !Ref AccessPolicy
