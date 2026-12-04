@@ -4,6 +4,7 @@ import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, writeFil
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, it } from 'node:test'
+import { account } from './aws-test-helpers.mjs'
 import { b64, encrypt, pair } from './envelope-test-helpers.mjs'
 import { childEnvironment, createAppLine, parseVariables, prepareApp, shell } from './prepare-app.mjs'
 
@@ -309,5 +310,77 @@ describe('childEnvironment', () => {
     run('env | grep -c -E "^(ENVELOPE|INSTALL_SECRETS_PRIVATE_KEY|GH_PASSWORD)=" || true')
 
     assert.ok(out.join('').trim().endsWith('0'))
+  })
+})
+
+describe('prepareApp, for an environment file that asks to provision', () => {
+  const provisioned = envFileText
+    .replace('CONVOX_RACK=atex-cloud/newsbeat-prod', 'CONVOX_RACK=atex-development/atex-dev')
+    .replace('URL=\n', 'URL=\nPUBLIC_URLS=AUTH_URL:portal,API_BASE_URL:api\nPROVISION=database,bucket\n')
+
+  const prepareProvisioned = async (overrides = {}) => {
+    const r = rack()
+    const aws = account()
+    const logged = []
+    const result = prepareApp({
+      env: await inputs({ ENV_FILE_CONTENT: b64(provisioned), ...overrides }),
+      github: present({ files: manifestFiles }),
+      run: r.run,
+      runWithInput: r.runWithInput,
+      aws: aws.aws,
+      log: (line) => logged.push(line),
+    })
+    return { ...r, aws, logged, result }
+  }
+
+  it('creates the app, then its database and bucket, attaches the bucket policy and sets their variables with the others', async () => {
+    const r = await prepareProvisioned()
+
+    await r.result
+    const calls = r.calls()
+    assert.ok(calls.indexOf('apps create contributor-test') < calls.indexOf('apps params set'))
+    assert.match(
+      calls,
+      /apps params set IamPolicy=arn:aws:iam::614675827434:policy\/mytype-runner\/contributor-test-access --app contributor-test --rack atex-development\/atex-dev/
+    )
+    const secret = JSON.parse(r.aws.state.secrets['racks-postgres/dev-racks-postgres/contributor_test'])
+    assert.equal(
+      r.variables(),
+      [
+        'INSTALLED_PRODUCT=contributor',
+        text.trimEnd(),
+        `DATABASE_URL=${secret.url}`,
+        'S3_BUCKET=atex-dev-contributor-test-files',
+        'S3_REGION=eu-west-1',
+        'MEDIA_UPLOAD_ORIGINS=https://atex-dev-contributor-test-files.s3.eu-west-1.amazonaws.com',
+        '',
+      ].join('\n')
+    )
+  })
+
+  it('masks the database password and URL, and prints neither', async () => {
+    const r = await prepareProvisioned()
+
+    await r.result
+    const secret = JSON.parse(r.aws.state.secrets['racks-postgres/dev-racks-postgres/contributor_test'])
+    assert.ok(r.logged.includes(`::add-mask::${secret.password}`))
+    assert.ok(!r.calls().includes(secret.password))
+    assert.ok(![...r.out, ...r.err].join('').includes(secret.password))
+  })
+
+  it('refuses VARIABLES that set what the install provisions, before the rack is touched', async () => {
+    const withDatabase = `${text}DATABASE_URL=postgres://typed\n`
+    const r = await prepareProvisioned({ ENVELOPE: await encrypt(withDatabase, keys.publicKey, CONTEXT) })
+
+    await assert.rejects(r.result, /VARIABLES sets what the install provisions: DATABASE_URL/)
+    assert.equal(r.calls(), '')
+    assert.deepEqual(r.aws.state.calls, [])
+  })
+
+  it('refuses a PROVISION it cannot create, before the rack is touched', async () => {
+    const r = await prepareProvisioned({ ENV_FILE_CONTENT: b64(provisioned.replace('database,bucket', 'queue')) })
+
+    await assert.rejects(r.result, /cannot create: queue/)
+    assert.equal(r.calls(), '')
   })
 })

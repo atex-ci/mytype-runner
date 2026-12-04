@@ -1,0 +1,133 @@
+// node --test scripts/deprovision-aws.test.mjs
+import assert from 'node:assert/strict'
+import { describe, it } from 'node:test'
+import { account } from './aws-test-helpers.mjs'
+import { deprovisionAws, environmentFileText, planLines } from './deprovision-aws.mjs'
+import { provisionAws } from './provision-aws.mjs'
+
+const APP = 'contributor-demo-dev'
+const config = {
+  CONVOX_RACK: 'atex-development/atex-dev',
+  PUBLIC_URLS: 'AUTH_URL:portal',
+  PROVISION: 'database,bucket',
+}
+const SECRET = 'racks-postgres/dev-racks-postgres/contributor_demo_dev'
+const ENV_FILE = 'CONVOX_RACK=atex-development/atex-dev\nENV_TYPE=dev\nPROVISION=database,bucket\n'
+
+const provisioned = () => {
+  const aws = account()
+  provisionAws({ config, app: APP, product: 'contributor', aws: aws.aws, log: () => {} })
+  aws.state.objects.push('submissions/1/a')
+  aws.state.uploads.push({ Key: 'submissions/2/b', UploadId: 'u1' })
+  aws.state.calls.length = 0
+  return aws
+}
+
+const deprovision = (aws, overrides = {}) => {
+  const logs = []
+  deprovisionAws({ config: { ...config, ...overrides }, app: APP, aws: aws.aws, log: (line) => logs.push(line) })
+  return logs
+}
+
+describe('deprovisionAws', () => {
+  it('drops the database and role, deletes their secret, empties the bucket and deletes its stack', () => {
+    const aws = provisioned()
+
+    deprovision(aws)
+
+    assert.deepEqual(aws.state.roles, [])
+    assert.deepEqual(aws.state.databases, [])
+    assert.equal(aws.state.secrets[SECRET], undefined)
+    assert.deepEqual(aws.state.objects, [])
+    assert.deepEqual(aws.state.uploads, [])
+    assert.equal(aws.state.stacks[`${APP}-resources`], undefined)
+    const order = aws.state.calls.map(([call]) => call)
+    assert.ok(order.indexOf('s3 rm') < order.indexOf('cloudformation delete-stack'))
+    assert.ok(order.indexOf('rds-data execute-statement') < order.indexOf('secretsmanager delete-secret'))
+    assert.ok(
+      aws.state.statements.some(({ sql }) => sql === 'DROP DATABASE IF EXISTS contributor_demo_dev WITH (FORCE)')
+    )
+  })
+
+  it('deletes nothing for a file without PROVISION', () => {
+    const aws = provisioned()
+
+    deprovision(aws, { PROVISION: '' })
+
+    assert.deepEqual(aws.state.calls, [])
+  })
+
+  it('goes on where a failed run stopped: what is gone already is skipped', () => {
+    const aws = provisioned()
+    deprovision(aws)
+    aws.state.calls.length = 0
+
+    const logs = deprovision(aws)
+
+    assert.ok(logs.some((line) => line.startsWith('No secret')))
+    assert.ok(logs.some((line) => line.startsWith('No stack')))
+    assert.ok(!aws.state.calls.some(([call]) => call === 'cloudformation delete-stack' || call === 's3 rm'))
+  })
+
+  it('refuses a secret or a stack the install did not make for this environment, and deletes nothing', () => {
+    const notOurs = account({
+      secrets: { [SECRET]: '{}' },
+      secretTags: { [SECRET]: [{ Key: 'ManagedBy', Value: 'someone' }] },
+      roles: ['contributor_demo_dev'],
+    })
+    assert.throws(() => deprovision(notOurs, { PROVISION: 'database' }), /not made by the install/)
+    assert.deepEqual(notOurs.state.roles, ['contributor_demo_dev'])
+
+    const otherStack = account({
+      stacks: { [`${APP}-resources`]: { Tags: [{ Key: 'ManagedBy', Value: 'mytype-runner' }, { Key: 'Environment', Value: 'other' }] } },
+    })
+    assert.throws(() => deprovision(otherStack, { PROVISION: 'bucket' }), /not made by the install/)
+    assert.ok(otherStack.state.stacks[`${APP}-resources`])
+  })
+})
+
+describe('environmentFileText', () => {
+  const github = (answers) => async (path) => {
+    const found = Object.entries(answers).find(([prefix]) => path.startsWith(prefix))?.[1]
+    return found
+      ? { status: 200, text: async () => found, json: async () => found }
+      : { status: 404, text: async () => '', json: async () => [] }
+  }
+  const where = { product: 'contributor', environment: APP, branch: 'main' }
+
+  it('reads the file on the branch', async () => {
+    const get = github({ [`contents/apps/contributor/deploy/${APP}.env?ref=main`]: ENV_FILE })
+
+    assert.equal(await environmentFileText(where, get), ENV_FILE)
+  })
+
+  it('reads it before the commit that removed it, for a rerun after the destroy', async () => {
+    const get = github({
+      commits: [{ sha: 'removal', parents: [{ sha: 'before' }] }],
+      [`contents/apps/contributor/deploy/${APP}.env?ref=before`]: ENV_FILE,
+    })
+
+    assert.equal(await environmentFileText(where, get), ENV_FILE)
+  })
+
+  it('is nothing for an environment that never had a file', async () => {
+    assert.equal(await environmentFileText(where, github({})), undefined)
+  })
+})
+
+describe('planLines', () => {
+  it("gives the rack, PROVISION and the role of the rack's account", () => {
+    assert.deepEqual(planLines(ENV_FILE), [
+      'rack=atex-development/atex-dev',
+      'provision=database,bucket',
+      'role=arn:aws:iam::614675827434:role/mytype-runner-install',
+      'region=eu-west-1',
+    ])
+  })
+
+  it('is empty without a file or without PROVISION: the deprovision job is skipped', () => {
+    for (const text of [undefined, 'CONVOX_RACK=atex-cloud/lac-prod\n']) {
+      assert.deepEqual(planLines(text), ['rack=', 'provision=', 'role=', 'region='])
+    }
+  })
+})

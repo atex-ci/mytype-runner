@@ -9,9 +9,11 @@
 import { spawnSync } from 'node:child_process'
 import { pathToFileURL } from 'node:url'
 import { decryptEnvelope, maskCommands } from './decrypt-secrets.mjs'
+import { parseEnvFile } from './env-file.mjs'
+import { awsCli, PROVISIONED_VARIABLES, provisionAws, provisionList } from './provision-aws.mjs'
 
 export const ENVIRONMENT_NAME = /^[a-z](?:[a-z0-9-]{0,39}[a-z0-9])$/
-const PRODUCT_NAME = /^[a-z][a-z0-9-]*$/
+export const PRODUCT_NAME = /^[a-z][a-z0-9-]*$/
 const RACK = /^[\w.-]+(\/[\w.-]+)?$/
 const VARIABLE_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/
 const ENV_TYPES = ['dev', 'staging', 'production']
@@ -26,16 +28,6 @@ const fail = (message) => {
 
 const quote = (word) => (/^[\w@%+=:,./-]+$/.test(word) ? word : `'${word.replaceAll("'", "'\\''")}'`)
 const words = (...list) => list.map(quote).join(' ')
-
-/** KEY=VALUE lines of the environment file, which holds no secret; blank lines and `#` comments are skipped. */
-export const parseEnvFile = (text) =>
-  Object.fromEntries(
-    text
-      .split('\n')
-      .map((line) => line.trim())
-      .filter((line) => line !== '' && !line.startsWith('#') && line.includes('='))
-      .map((line) => [line.slice(0, line.indexOf('=')).trim(), line.slice(line.indexOf('=') + 1).trim()])
-  )
 
 /** The variables of the envelope. An error names a line by its number, never by its text. */
 export const parseVariables = (text) =>
@@ -104,13 +96,16 @@ const checkInputs = ({ env, config }) => {
   if (!config.CONVOX_MANIFEST) {
     fail('CONVOX_MANIFEST is required')
   }
+  provisionList(config)
 }
 
 /**
- * Prepares the app on the rack. `github` answers { branch(), file(path) } (does it exist on the branch); `run(line)`
- * and `runWithInput(line, input)` run a shell line; `log` prints a workflow command.
+ * Prepares the app on the rack, after what its environment file asks to provision in the rack's AWS account
+ * (provision-aws.mjs), whose variables are set with the others. `github` answers { branch(), file(path) } (does it
+ * exist on the branch); `run(line)` and `runWithInput(line, input)` run a shell line; `aws` runs the AWS CLI;
+ * `log` prints a workflow command.
  */
-export const prepareApp = async ({ env, github, run, runWithInput, log }) => {
+export const prepareApp = async ({ env, github, run, runWithInput, aws, log }) => {
   const { PRODUCT: product, ENVIRONMENT: environment, GIT_BRANCH: branch = '' } = env
   const config = parseEnvFile(Buffer.from(env.ENV_FILE_CONTENT ?? '', 'base64').toString('utf8'))
   checkInputs({ env, config })
@@ -140,12 +135,29 @@ export const prepareApp = async ({ env, github, run, runWithInput, log }) => {
     log(command)
   }
   const variables = parseVariables(text)
+  const conflicts = provisionList(config)
+    .flatMap((resource) => PROVISIONED_VARIABLES[resource])
+    .filter((name) => Object.hasOwn(variables, name))
+  if (conflicts.length > 0) {
+    fail(`VARIABLES sets what the install provisions: ${conflicts.join(', ')}`)
+  }
 
   const rack = config.CONVOX_RACK
   await run(CONVOX_LOGIN)
   await run(createAppLine({ rack, app: environment, product }))
-  if (Object.keys(variables).length > 0) {
-    await runWithInput(words('convox', 'env', 'set', '--app', environment, '--rack', rack), text)
+  // After the app: the app is this install's (createAppLine refuses another's), and so is what its name names
+  const provisioned = provisionAws({ config, app: environment, product, aws, log })
+  if (provisioned.policyArn) {
+    await run(
+      words('convox', 'apps', 'params', 'set', `IamPolicy=${provisioned.policyArn}`, '--app', environment, '--rack', rack)
+    )
+  }
+  const lines = [
+    ...text.split('\n').filter((line) => line.trim() !== ''),
+    ...Object.entries(provisioned.variables).map(([name, value]) => `${name}=${value}`),
+  ]
+  if (lines.length > 0) {
+    await runWithInput(words('convox', 'env', 'set', '--app', environment, '--rack', rack), `${lines.join('\n')}\n`)
   }
 }
 
@@ -200,6 +212,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       env: process.env,
       github: githubOf(process.env),
       ...shell({ env: childEnvironment(process.env) }),
+      aws: awsCli({ env: childEnvironment(process.env) }),
       log: console.log,
     })
   } catch (error) {

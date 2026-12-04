@@ -14,7 +14,13 @@ name: destroy-product
 # harm, once the app is gone. A destroy waits behind an install of the environment, not behind a deploy.
 #
 # No secret of the install is needed, and none is here: CONVOX_TOKEN and GH_PASSWORD, which every pipeline has, are
-# all it takes.
+# all it takes to delete the app.
+#
+# What the install created in the rack's AWS account for PROVISION (scripts/provision-aws.mjs: the database, the
+# bucket) is deleted by two jobs around `destroy` that run code of THIS repository only (scripts/deprovision-aws.mjs):
+# `plan` reads the environment's file before it is removed, `deprovision` deletes once the app that used them is gone.
+# Only `deprovision` holds the AWS role, through the GitHub environment `install` its trust names; `destroy`, which
+# runs the branch's code, never does.
 on:
   workflow_dispatch:
     inputs:
@@ -41,7 +47,30 @@ permissions:
   contents: read
 
 jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      rack: ${{ steps.plan.outputs.rack }}
+      provision: ${{ steps.plan.outputs.provision }}
+      role: ${{ steps.plan.outputs.role }}
+      region: ${{ steps.plan.outputs.region }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: What the install created
+        id: plan
+        env:
+          GH_OWNER: ${{ github.repository_owner }}
+          GH_PASSWORD: ${{ secrets.GH_PASSWORD }}
+          GIT_BRANCH: ${{ inputs.GIT_BRANCH }}
+          PRODUCT: ${{ inputs.PRODUCT }}
+          ENVIRONMENT: ${{ inputs.ENVIRONMENT }}
+        run: node scripts/deprovision-aws.mjs plan >> "$GITHUB_OUTPUT"
+
   destroy:
+    needs: plan
     runs-on: ubuntu-latest
     steps:
       # Same checkout as install-product.yml: the branch the file is removed from, with the credential to push.
@@ -104,3 +133,31 @@ jobs:
           ENVIRONMENT: ${{ inputs.ENVIRONMENT }}
           CONVOX_TOKEN: ${{ secrets.CONVOX_TOKEN }}
         run: node shared/build/scripts/products/destroy.mjs "apps/$PRODUCT/deploy/$ENVIRONMENT.env"
+
+  deprovision:
+    needs: [plan, destroy]
+    if: needs.plan.outputs.role != ''
+    runs-on: ubuntu-latest
+    environment: install
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: AWS credentials
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          role-to-assume: ${{ needs.plan.outputs.role }}
+          aws-region: ${{ needs.plan.outputs.region }}
+          role-session-name: destroy-${{ github.run_id }}
+
+      - name: Delete what the install created
+        env:
+          PRODUCT: ${{ inputs.PRODUCT }}
+          ENVIRONMENT: ${{ inputs.ENVIRONMENT }}
+          CONVOX_RACK: ${{ needs.plan.outputs.rack }}
+          PROVISION: ${{ needs.plan.outputs.provision }}
+        run: node scripts/deprovision-aws.mjs run
