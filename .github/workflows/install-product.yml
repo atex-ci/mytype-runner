@@ -98,7 +98,8 @@ jobs:
           role-session-name: install-${{ github.run_id }}
 
       # Checks the inputs, asks GitHub (with the credential of this job) about the branch and the files it needs,
-      # opens the envelope, masks every value, then creates the app, provisions it and sets its variables. The inputs
+      # opens the envelope, masks every value, then creates the app, provisions it (its logging too, for LOGGING=true:
+      # the Sentry project and the Logtail source, scripts/provision-logging.mjs) and sets its variables. The inputs
       # reach the script through the environment, never through the shell line.
       - name: Prepare the app on the rack
         id: prepare
@@ -108,6 +109,8 @@ jobs:
           CONVOX_TOKEN: ${{ secrets.CONVOX_TOKEN }}
           GH_OWNER: ${{ github.repository_owner }}
           GH_PASSWORD: ${{ secrets.GH_PASSWORD }}
+          SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
+          LOGTAIL_AUTH_TOKEN: ${{ secrets.LOGTAIL_AUTH_TOKEN }}
           GIT_BRANCH: ${{ inputs.GIT_BRANCH }}
           PRODUCT: ${{ inputs.PRODUCT }}
           ENVIRONMENT: ${{ inputs.ENVIRONMENT }}

@@ -21,6 +21,10 @@ name: destroy-product
 # `plan` reads the environment's file before it is removed, `deprovision` deletes once the app that used them is gone.
 # Only `deprovision` holds the AWS role, through the GitHub environment `install` its trust names; `destroy`, which
 # runs the branch's code, never does.
+#
+# The Sentry project and the Logtail source the install created for LOGGING=true (scripts/provision-logging.mjs) are
+# deleted by the job `logging`, also code of this repository only, once the app is gone: it alone holds the tokens of
+# Sentry and Logtail.
 on:
   workflow_dispatch:
     inputs:
@@ -54,6 +58,7 @@ jobs:
       provision: ${{ steps.plan.outputs.provision }}
       role: ${{ steps.plan.outputs.role }}
       region: ${{ steps.plan.outputs.region }}
+      logging: ${{ steps.plan.outputs.logging }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -161,3 +166,22 @@ jobs:
           CONVOX_RACK: ${{ needs.plan.outputs.rack }}
           PROVISION: ${{ needs.plan.outputs.provision }}
         run: node scripts/deprovision-aws.mjs run
+
+  logging:
+    needs: [plan, destroy]
+    if: needs.plan.outputs.logging == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Delete the Sentry project and the Logtail source
+        env:
+          PRODUCT: ${{ inputs.PRODUCT }}
+          ENVIRONMENT: ${{ inputs.ENVIRONMENT }}
+          SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
+          LOGTAIL_AUTH_TOKEN: ${{ secrets.LOGTAIL_AUTH_TOKEN }}
+        run: node scripts/provision-logging.mjs delete

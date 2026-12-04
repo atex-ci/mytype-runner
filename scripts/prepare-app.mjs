@@ -11,6 +11,7 @@ import { pathToFileURL } from 'node:url'
 import { decryptEnvelope, maskCommands } from './decrypt-secrets.mjs'
 import { parseEnvFile } from './env-file.mjs'
 import { awsCli, PROVISIONED_VARIABLES, provisionAws, provisionList } from './provision-aws.mjs'
+import { LOGGING_VARIABLES, loggingAsked, loggingClients, provisionLogging } from './provision-logging.mjs'
 
 export const ENVIRONMENT_NAME = /^[a-z](?:[a-z0-9-]{0,39}[a-z0-9])$/
 export const PRODUCT_NAME = /^[a-z][a-z0-9-]*$/
@@ -97,15 +98,17 @@ const checkInputs = ({ env, config }) => {
     fail('CONVOX_MANIFEST is required')
   }
   provisionList(config)
+  loggingAsked(config)
 }
 
 /**
  * Prepares the app on the rack, after what its environment file asks to provision in the rack's AWS account
- * (provision-aws.mjs), whose variables are set with the others. `github` answers { branch(), file(path) } (does it
- * exist on the branch); `run(line)` and `runWithInput(line, input)` run a shell line; `aws` runs the AWS CLI;
- * `log` prints a workflow command.
+ * (provision-aws.mjs) and its logging (provision-logging.mjs), whose variables are set with the others. `github`
+ * answers { branch(), file(path) } (does it exist on the branch); `run(line)` and `runWithInput(line, input)` run a
+ * shell line; `aws` runs the AWS CLI; `logging` is { sentry, logtail } (loggingClients); `log` prints a workflow
+ * command.
  */
-export const prepareApp = async ({ env, github, run, runWithInput, aws, log }) => {
+export const prepareApp = async ({ env, github, run, runWithInput, aws, logging, log }) => {
   const { PRODUCT: product, ENVIRONMENT: environment, GIT_BRANCH: branch = '' } = env
   const config = parseEnvFile(Buffer.from(env.ENV_FILE_CONTENT ?? '', 'base64').toString('utf8'))
   checkInputs({ env, config })
@@ -135,9 +138,10 @@ export const prepareApp = async ({ env, github, run, runWithInput, aws, log }) =
     log(command)
   }
   const variables = parseVariables(text)
-  const conflicts = provisionList(config)
-    .flatMap((resource) => PROVISIONED_VARIABLES[resource])
-    .filter((name) => Object.hasOwn(variables, name))
+  const conflicts = [
+    ...provisionList(config).flatMap((resource) => PROVISIONED_VARIABLES[resource]),
+    ...(loggingAsked(config) ? LOGGING_VARIABLES : []),
+  ].filter((name) => Object.hasOwn(variables, name))
   if (conflicts.length > 0) {
     fail(`VARIABLES sets what the install provisions: ${conflicts.join(', ')}`)
   }
@@ -152,9 +156,10 @@ export const prepareApp = async ({ env, github, run, runWithInput, aws, log }) =
       words('convox', 'apps', 'params', 'set', `IamPolicy=${provisioned.policyArn}`, '--app', environment, '--rack', rack)
     )
   }
+  const logged = await provisionLogging({ config, app: environment, product, ...logging, log })
   const lines = [
     ...text.split('\n').filter((line) => line.trim() !== ''),
-    ...Object.entries(provisioned.variables).map(([name, value]) => `${name}=${value}`),
+    ...Object.entries({ ...provisioned.variables, ...logged }).map(([name, value]) => `${name}=${value}`),
   ]
   if (lines.length > 0) {
     await runWithInput(words('convox', 'env', 'set', '--app', environment, '--rack', rack), `${lines.join('\n')}\n`)
@@ -199,10 +204,18 @@ const githubOf = (env) => {
 
 /**
  * The environment of the commands this script runs (bash, convox): the secrets of this step are for this process alone,
- * and the credential of GitHub for the calls that ask GitHub. Convox gets its token, which `convox login` reads.
+ * and the credential of GitHub for the calls that ask GitHub, and the tokens of Sentry and Logtail for theirs. Convox
+ * gets its token, which `convox login` reads.
  */
 export const childEnvironment = (env) => {
-  const { ENVELOPE: _envelope, INSTALL_SECRETS_PRIVATE_KEY: _key, GH_PASSWORD: _password, ...rest } = env
+  const {
+    ENVELOPE: _envelope,
+    INSTALL_SECRETS_PRIVATE_KEY: _key,
+    GH_PASSWORD: _password,
+    SENTRY_AUTH_TOKEN: _sentry,
+    LOGTAIL_AUTH_TOKEN: _logtail,
+    ...rest
+  } = env
   return rest
 }
 
@@ -213,6 +226,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       github: githubOf(process.env),
       ...shell({ env: childEnvironment(process.env) }),
       aws: awsCli({ env: childEnvironment(process.env) }),
+      logging: loggingClients(process.env),
       log: console.log,
     })
   } catch (error) {
