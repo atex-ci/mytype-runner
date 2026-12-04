@@ -291,6 +291,8 @@ describe('childEnvironment', () => {
       INSTALL_SECRETS_PRIVATE_KEY: 'key',
       GH_PASSWORD: 'github',
       GH_OWNER: 'atex-ci',
+      SENTRY_AUTH_TOKEN: 'sentry',
+      LOGTAIL_AUTH_TOKEN: 'logtail',
     })
 
     assert.deepEqual(env, { PATH: '/bin', CONVOX_TOKEN: 'convox-token', GH_OWNER: 'atex-ci' })
@@ -381,6 +383,85 @@ describe('prepareApp, for an environment file that asks to provision', () => {
     const r = await prepareProvisioned({ ENV_FILE_CONTENT: b64(provisioned.replace('database,bucket', 'queue')) })
 
     await assert.rejects(r.result, /cannot create: queue/)
+    assert.equal(r.calls(), '')
+  })
+})
+
+describe('prepareApp, for an environment file that asks for logging', () => {
+  const withLogging = envFileText.replace('URL=\n', 'URL=\nLOGGING=true\n')
+  const LOGGED = {
+    SENTRY_DSN: 'https://public-key@o1.ingest.sentry.io/42',
+    SENTRY_ENVIRONMENT: 'dev',
+    LOGTAIL_KEY: 'logtail-source-token',
+    LOGTAIL_INGESTION_HOST: 's1.eu-nbg-2.betterstackdata.com',
+  }
+  const logging = (made = []) => ({
+    sentry: () => ({ dsn: async (name) => (made.push(`sentry ${name}`), LOGGED.SENTRY_DSN) }),
+    logtail: () => ({
+      source: async (name) => (made.push(`logtail ${name}`), { key: LOGGED.LOGTAIL_KEY, host: LOGGED.LOGTAIL_INGESTION_HOST }),
+    }),
+  })
+
+  it('creates the Sentry project and the Logtail source of the app and sets their variables with the others', async () => {
+    const r = rack()
+    const made = []
+    const logged = []
+
+    await prepareApp({
+      env: await inputs({ ENV_FILE_CONTENT: b64(withLogging) }),
+      github: present({ files: manifestFiles }),
+      run: r.run,
+      runWithInput: r.runWithInput,
+      logging: logging(made),
+      log: (line) => logged.push(line),
+    })
+    assert.deepEqual(made, ['sentry contributor-test', 'logtail contributor-test'])
+    assert.equal(
+      r.variables(),
+      [
+        'INSTALLED_PRODUCT=contributor',
+        text.trimEnd(),
+        ...Object.entries(LOGGED).map(([name, value]) => `${name}=${value}`),
+        '',
+      ].join('\n')
+    )
+    assert.ok(logged.includes(`::add-mask::${LOGGED.SENTRY_DSN}`))
+    assert.ok(!r.calls().includes(LOGGED.LOGTAIL_KEY))
+  })
+
+  it('refuses VARIABLES that set what the logging sets, before the rack is touched', async () => {
+    const r = rack()
+
+    await assert.rejects(
+      prepareApp({
+        env: await inputs({
+          ENV_FILE_CONTENT: b64(withLogging),
+          ENVELOPE: await encrypt(`${text}SENTRY_DSN=https://x@y/1\n`, keys.publicKey, CONTEXT),
+        }),
+        github: present({ files: manifestFiles }),
+        run: r.run,
+        runWithInput: r.runWithInput,
+        logging: logging(),
+        log: () => {},
+      }),
+      /VARIABLES sets what the install provisions: SENTRY_DSN/
+    )
+    assert.equal(r.calls(), '')
+  })
+
+  it('refuses a LOGGING that is neither true nor false', async () => {
+    const r = rack()
+
+    await assert.rejects(
+      prepareApp({
+        env: await inputs({ ENV_FILE_CONTENT: b64(envFileText.replace('URL=\n', 'URL=\nLOGGING=yes\n')) }),
+        github: present({ files: manifestFiles }),
+        run: r.run,
+        runWithInput: r.runWithInput,
+        log: () => {},
+      }),
+      /LOGGING is true or false/
+    )
     assert.equal(r.calls(), '')
   })
 })

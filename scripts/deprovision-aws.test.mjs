@@ -122,12 +122,23 @@ describe('planLines', () => {
       'provision=database,bucket',
       'role=arn:aws:iam::614675827434:role/mytype-runner-install',
       'region=eu-west-1',
+      'logging=false',
+    ])
+  })
+
+  it('says whether the install created the logging, on any rack: the logging job deletes it', () => {
+    assert.deepEqual(planLines('CONVOX_RACK=atex-cloud/lac-prod\nLOGGING=true\n'), [
+      'rack=',
+      'provision=',
+      'role=',
+      'region=',
+      'logging=true',
     ])
   })
 
   it('is empty without a file or without PROVISION: the deprovision job is skipped', () => {
     for (const text of [undefined, 'CONVOX_RACK=atex-cloud/lac-prod\n']) {
-      assert.deepEqual(planLines(text), ['rack=', 'provision=', 'role=', 'region='])
+      assert.deepEqual(planLines(text), ['rack=', 'provision=', 'role=', 'region=', 'logging=false'])
     }
   })
 })

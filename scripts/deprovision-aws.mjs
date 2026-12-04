@@ -11,6 +11,7 @@
 import { pathToFileURL } from 'node:url'
 import { parseEnvFile } from './env-file.mjs'
 import { ENVIRONMENT_NAME, PRODUCT_NAME } from './prepare-app.mjs'
+import { loggingAsked } from './provision-logging.mjs'
 import {
   awsCli,
   databaseName,
@@ -125,7 +126,10 @@ export const environmentFileText = async ({ product, environment, branch }, get)
   return before.status === 200 ? before.text() : undefined
 }
 
-/** What `plan` prints: the rack, PROVISION and the role, all empty when there is nothing to delete. */
+/**
+ * What `plan` prints: the rack, PROVISION and the role, all empty when there is nothing to delete in AWS, and whether
+ * the install created the environment's logging (provision-logging.mjs), which the job `logging` deletes.
+ */
 export const planLines = (text) => {
   const config = parseEnvFile(text ?? '')
   const role = installRoleFor(config)
@@ -134,6 +138,7 @@ export const planLines = (text) => {
     `provision=${role ? provisionList(config).join(',') : ''}`,
     `role=${role?.role ?? ''}`,
     `region=${role?.region ?? ''}`,
+    `logging=${loggingAsked(config)}`,
   ]
 }
 
