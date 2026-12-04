@@ -70,7 +70,7 @@ services:
   # The API (backend/ of atex-contributor). The tag is a commit of main published by its publish-images workflow;
   # moving it is a pull request here. It runs its database migrations at start, before it listens.
   api:
-    image: ghcr.io/atex-products/atex-contributor-api:ed734a9ed555dac665e8c049b2a9eea7a134daa9
+    image: ghcr.io/atex-products/atex-contributor-api:4ab66ff110dd3b408059efb3a57b01637715847f
     port: 8080
     # /actuator/health answers without touching any dependency. grace: the migrations of an empty database.
     health:
@@ -120,7 +120,7 @@ services:
   # must exist, and the realm imported at the first start that has AUTH_URL. The administrator is \`admin\`, with
   # KC_BOOTSTRAP_ADMIN_PASSWORD (\`convox env get KC_BOOTSTRAP_ADMIN_PASSWORD --app <environment>\`).
   keycloak:
-    image: ghcr.io/atex-products/atex-contributor-keycloak:ed734a9ed555dac665e8c049b2a9eea7a134daa9
+    image: ghcr.io/atex-products/atex-contributor-keycloak:4ab66ff110dd3b408059efb3a57b01637715847f
     port: 8080
     # \`/\` answers 302 to the admin console, with or without the realm. grace: the schema of an empty database.
     health:
