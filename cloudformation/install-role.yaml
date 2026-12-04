@@ -1,16 +1,17 @@
 AWSTemplateFormatVersion: '2010-09-09'
-Description: >
-  The role the `secrets` job of install-product.yml assumes in the AWS account of a rack, to create what an
-  environment's file asks for in PROVISION (scripts/provision-aws.mjs): the stack <environment>-resources of
-  cloudformation/environment-resources.yaml (its bucket and its managed policy), and the environment's database and
-  role on the Postgres the racks of the account share, through the RDS Data API as its `provisioner` role
-  (atex-contributor scripts/racks-postgres-provisioner.sh). Deployed by hand once per account, stack
-  mytype-runner-install; its ARN goes into INSTALL_ROLES of scripts/provision-aws.mjs.
-
-  Only a job of atex-ci/mytype-runner that runs in its GitHub environment `install` can assume it: a job's OIDC token
-  says the environment in its subject, and the job of install-product.yml that declares it runs only this
-  repository's code. Any other job that may mint a token (the deploys, which run the code of a branch) has another
-  subject and is refused.
+# The role the `secrets` job of install-product.yml assumes in the AWS account of a rack, to create what an
+# environment's file asks for in PROVISION (scripts/provision-aws.mjs): the stack <environment>-resources of
+# cloudformation/environment-resources.yaml (its bucket and its managed policy), and the environment's database and
+# role on the Postgres the racks of the account share, through the RDS Data API as its `provisioner` role
+# (atex-contributor scripts/racks-postgres-provisioner.sh); and the `deprovision` job of destroy-product.yml, to delete
+# them once the app is gone (scripts/deprovision-aws.mjs). Deployed by hand once per account, stack
+# mytype-runner-install; its ARN goes into INSTALL_ROLES of scripts/provision-aws.mjs.
+#
+# Only a job of atex-ci/mytype-runner that runs in its GitHub environment `install` can assume it: a job's OIDC token
+# says the environment in its subject, and the job of install-product.yml that declares it runs only this
+# repository's code. Any other job that may mint a token (the deploys, which run the code of a branch) has another
+# subject and is refused.
+Description: The role of atex-ci/mytype-runner's install and destroy of a product's environment in this account
 
 Parameters:
   Repository:
@@ -76,6 +77,7 @@ Resources:
                   - cloudformation:ExecuteChangeSet
                   - cloudformation:DeleteChangeSet
                   - cloudformation:DescribeStackEvents
+                  - cloudformation:DeleteStack
                 Resource:
                   - !Sub 'arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/*-resources/*'
                   - !Sub 'arn:${AWS::Partition}:cloudformation:${AWS::Region}:aws:transform/*'
@@ -90,14 +92,28 @@ Resources:
                   - s3:PutBucketPublicAccessBlock
                   - s3:PutBucketTagging
                   - s3:PutEncryptionConfiguration
+                  - s3:ListBucket
+                  - s3:ListBucketMultipartUploads
+                  - s3:DeleteBucket
                 Resource: !Split
                   - ','
                   - !Sub
                     - 'arn:aws:s3:::${Joined}-*-files'
                     - Joined: !Join ['-*-files,arn:aws:s3:::', !Ref RackPrefixes]
+              # Emptying a bucket before its stack is deleted
+              - Effect: Allow
+                Action:
+                  - s3:DeleteObject
+                  - s3:AbortMultipartUpload
+                Resource: !Split
+                  - ','
+                  - !Sub
+                    - 'arn:aws:s3:::${Joined}-*-files/*'
+                    - Joined: !Join ['-*-files/*,arn:aws:s3:::', !Ref RackPrefixes]
               - Effect: Allow
                 Action:
                   - iam:CreatePolicy
+                  - iam:DeletePolicy
                   - iam:CreatePolicyVersion
                   - iam:DeletePolicyVersion
                   - iam:GetPolicy
@@ -132,7 +148,9 @@ Resources:
                 Action: secretsmanager:DescribeSecret
                 Resource: !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:racks-postgres/*'
               - Effect: Allow
-                Action: secretsmanager:GetSecretValue
+                Action:
+                  - secretsmanager:GetSecretValue
+                  - secretsmanager:DeleteSecret
                 Resource: !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:racks-postgres/*'
                 Condition:
                   StringEquals:

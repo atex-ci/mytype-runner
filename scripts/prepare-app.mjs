@@ -13,7 +13,7 @@ import { parseEnvFile } from './env-file.mjs'
 import { awsCli, PROVISIONED_VARIABLES, provisionAws, provisionList } from './provision-aws.mjs'
 
 export const ENVIRONMENT_NAME = /^[a-z](?:[a-z0-9-]{0,39}[a-z0-9])$/
-const PRODUCT_NAME = /^[a-z][a-z0-9-]*$/
+export const PRODUCT_NAME = /^[a-z][a-z0-9-]*$/
 const RACK = /^[\w.-]+(\/[\w.-]+)?$/
 const VARIABLE_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/
 const ENV_TYPES = ['dev', 'staging', 'production']

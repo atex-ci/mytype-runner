@@ -8,8 +8,17 @@ export const PROVISIONER_ARN = 'arn:aws:secretsmanager:eu-west-1:614675827434:se
  * An AWS account with the rack's stack, the racks' Postgres of its VPC (and one of another VPC, and one untagged),
  * the provisioner's secret and whatever the install creates: the secrets, the roles and databases, the stacks.
  */
-export const account = ({ secrets = {}, roles = [], databases = [] } = {}) => {
-  const state = { secrets: { ...secrets }, roles: [...roles], databases: [...databases], calls: [], statements: [] }
+export const account = ({ secrets = {}, secretTags = {}, roles = [], databases = [], stacks: extraStacks = {}, objects = [], uploads = [] } = {}) => {
+  const state = {
+    secrets: { ...secrets },
+    secretTags: { ...secretTags },
+    roles: [...roles],
+    databases: [...databases],
+    objects: [...objects],
+    uploads: [...uploads],
+    calls: [],
+    statements: [],
+  }
   const cluster = (id, vpcGroup, tagged) => ({
     DBClusterIdentifier: id,
     DBClusterArn: `arn:aws:rds:eu-west-1:614675827434:cluster:${id}`,
@@ -25,19 +34,40 @@ export const account = ({ secrets = {}, roles = [], databases = [] } = {}) => {
         { OutputKey: 'Vpc', OutputValue: 'vpc-dev' },
       ],
     },
+    ...extraStacks,
   }
+  state.stacks = stacks
   const answer = (args, input) => {
     const [service, command] = args
     const option = (name) => args[args.indexOf(name) + 1]
     state.calls.push([`${service} ${command}`, input])
     switch (`${service} ${command}`) {
-      case 'cloudformation describe-stacks':
-        return { Stacks: [stacks[option('--stack-name')]] }
+      case 'cloudformation describe-stacks': {
+        const stack = stacks[option('--stack-name')]
+        return stack ? { Stacks: [stack] } : undefined
+      }
+      case 'cloudformation delete-stack':
+        delete stacks[option('--stack-name')]
+        return {}
+      case 'cloudformation wait':
+        return {}
+      case 's3api head-bucket':
+        return {}
+      case 's3 rm':
+        state.objects = []
+        return {}
+      case 's3api list-multipart-uploads':
+        return { Uploads: state.uploads }
+      case 's3api abort-multipart-upload':
+        state.uploads = state.uploads.filter(({ UploadId }) => UploadId !== option('--upload-id'))
+        return {}
       case 'cloudformation deploy': {
         const parameters = Object.fromEntries(
           args.filter((arg) => /^(BucketName|Environment)=/.test(arg)).map((arg) => arg.split('='))
         )
+        const tags = args.slice(args.indexOf('--tags') + 1).map((tag) => tag.split('='))
         stacks[option('--stack-name')] = {
+          Tags: tags.map(([Key, Value]) => ({ Key, Value })),
           Outputs: [
             { OutputKey: 'BucketName', OutputValue: parameters.BucketName },
             {
@@ -63,12 +93,16 @@ export const account = ({ secrets = {}, roles = [], databases = [] } = {}) => {
         if (id.endsWith('/provisioner')) {
           return { ARN: PROVISIONER_ARN }
         }
-        return state.secrets[id] ? { ARN: `arn:${id}` } : undefined
+        return state.secrets[id] ? { ARN: `arn:${id}`, Tags: state.secretTags[id] ?? [] } : undefined
       }
+      case 'secretsmanager delete-secret':
+        delete state.secrets[option('--secret-id')]
+        return {}
       case 'secretsmanager get-secret-value':
         return { SecretString: state.secrets[option('--secret-id')] }
       case 'secretsmanager create-secret':
         state.secrets[option('--name')] = input.SecretString
+        state.secretTags[option('--name')] = input.Tags
         return {}
       case 'rds-data execute-statement': {
         state.statements.push(input)
@@ -81,6 +115,11 @@ export const account = ({ secrets = {}, roles = [], databases = [] } = {}) => {
         const created = /^CREATE (ROLE|DATABASE) (\w+)/.exec(input.sql)
         if (created) {
           state[created[1] === 'ROLE' ? 'roles' : 'databases'].push(created[2])
+        }
+        const dropped = /^DROP (ROLE|DATABASE) IF EXISTS (\w+)/.exec(input.sql)
+        if (dropped) {
+          const list = dropped[1] === 'ROLE' ? 'roles' : 'databases'
+          state[list] = state[list].filter((name) => name !== dropped[2])
         }
         return {}
       }

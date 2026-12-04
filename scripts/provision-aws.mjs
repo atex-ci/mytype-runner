@@ -96,7 +96,7 @@ const outputsOf = (stack) =>
   Object.fromEntries((stack?.Outputs ?? []).map(({ OutputKey, OutputValue }) => [OutputKey, OutputValue]))
 
 /** The rack's router host and VPC, from its stack. */
-const rackOf = (aws, rack) => {
+export const rackOf = (aws, rack) => {
   const outputs = outputsOf(aws.json(['cloudformation', 'describe-stacks', '--stack-name', rackStack(rack)]).Stacks[0])
   return { routerHost: outputs.RouterHost ?? fail(`The stack of ${rack} has no RouterHost`), vpc: outputs.Vpc }
 }
@@ -129,7 +129,7 @@ const provisionBucket = (aws, { config, app, product, routerHost }) => {
 }
 
 /** The racks' Postgres of the VPC: the one cluster tagged atex:racks-postgres=true in it. */
-const racksPostgres = (aws, vpc) => {
+export const racksPostgres = (aws, vpc) => {
   const tagged = aws
     .json(['rds', 'describe-db-clusters'])
     .DBClusters.filter(({ TagList = [] }) => TagList.some(({ Key, Value }) => Key === RACKS_POSTGRES_TAG && Value === 'true'))
@@ -145,7 +145,7 @@ const racksPostgres = (aws, vpc) => {
 }
 
 /** The secret's value, or undefined when there is no such secret. */
-const secretValue = (aws, id) => {
+export const secretValue = (aws, id) => {
   const found = aws.tryJson(['secretsmanager', 'describe-secret', '--secret-id', id])
   return found && JSON.parse(aws.json(['secretsmanager', 'get-secret-value', '--secret-id', id]).SecretString)
 }
