@@ -3,8 +3,8 @@ name: install-product
 # Installs a new environment of a product on a Convox rack (apps/<PRODUCT>/ of atex-products/mytype), for the
 # installer of the deploy tool, in two jobs:
 #   secrets  the Convox app on the rack: created if the rack does not list it, marked as this product's, then what its
-#            environment file asks for in PROVISION created in the rack's AWS account (its database, its bucket:
-#            scripts/provision-aws.mjs), its variables set from stdin. Runs code of THIS repository only
+#            environment file asks for in PROVISION created in the rack's AWS account (its database, its bucket;
+#            the shared mail relay is only read: scripts/provision-aws.mjs), its variables set from stdin. Runs code of THIS repository only
 #            (scripts/prepare-app.mjs) and nothing of the branch.
 #   install  the code of the branch being built (shared/build/scripts/products/install.mjs of GIT_BRANCH): adds
 #            apps/<PRODUCT>/deploy/<ENVIRONMENT>.env (ENV_FILE_CONTENT, base64, not secret), deploys once through

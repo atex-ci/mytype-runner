@@ -8,6 +8,7 @@ import {
   installRoleFor,
   provisionAws,
   provisionList,
+  provisionMail,
   rackStack,
   uploadOrigin,
 } from './provision-aws.mjs'
@@ -38,6 +39,7 @@ describe('provisionList', () => {
     assert.deepEqual(provisionList({}), [])
     assert.deepEqual(provisionList({ PROVISION: '' }), [])
     assert.deepEqual(provisionList({ PROVISION: 'database, bucket' }), ['database', 'bucket'])
+    assert.deepEqual(provisionList({ PROVISION: 'database,bucket,mail' }), ['database', 'bucket', 'mail'])
   })
 
   it('refuses what the install cannot create', () => {
@@ -75,6 +77,47 @@ describe('the names', () => {
       'https://contributor-demo-dev-portal.atex-route-1vim60jzt7vdc-2038118370.eu-west-1.convox.site'
     )
     assert.throws(() => uploadOrigin({}, APP, 'host'), /names no service/)
+  })
+})
+
+const RELAY = {
+  host: 'smtp.ethereal.email',
+  port: '587',
+  secure: 'false',
+  requireTls: 'true',
+  user: 'box@ethereal.email',
+  password: 'relay-password',
+  fromAddress: 'box@ethereal.email',
+  fromName: 'Contributor portal (dev)',
+}
+
+describe('provisionMail', () => {
+  it("sets the relay of the rack's secret on the app, its password masked, and creates nothing", () => {
+    const { state, aws } = account({ secrets: { 'racks-mail/ethereal': JSON.stringify(RELAY) } })
+
+    const { variables, logs } = provision(aws, { PROVISION: 'mail' })
+
+    assert.deepEqual(variables, {
+      SMTP_HOST: 'smtp.ethereal.email',
+      SMTP_PORT: '587',
+      SMTP_SECURE: 'false',
+      SMTP_REQUIRE_TLS: 'true',
+      SMTP_USER: 'box@ethereal.email',
+      SMTP_PASSWORD: 'relay-password',
+      NOTIFICATIONS_FROM_ADDRESS: 'box@ethereal.email',
+      NOTIFICATIONS_FROM_NAME: 'Contributor portal (dev)',
+    })
+    assert.ok(logs.includes('::add-mask::relay-password'))
+    assert.ok(!state.calls.some(([call]) => call === 'secretsmanager create-secret' || call === 'cloudformation deploy'))
+  })
+
+  it('refuses a rack without a relay, and a relay without its secret or a field of it', () => {
+    const { aws } = account({ secrets: { 'racks-mail/ethereal': JSON.stringify({ ...RELAY, password: '' }) } })
+    const log = () => {}
+
+    assert.throws(() => provisionMail(aws, { config: { CONVOX_RACK: 'atex-cloud/staging3' }, log }), /has no relay/)
+    assert.throws(() => provisionMail(aws, { config, log }), /has no password/)
+    assert.throws(() => provisionMail(account().aws, { config, log }), /does not exist/)
   })
 })
 
