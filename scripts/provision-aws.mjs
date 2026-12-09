@@ -10,7 +10,9 @@
 //             RDS Data API as its `provisioner` role; the DATABASE_URL is kept in Secrets Manager as
 //             racks-postgres/<cluster>/<database>, so a rerun reuses it. With DATABASES=<name>,… (the product's other
 //             databases, apps/installer `databases` of atex-products/mytype), also <database>_<name> for each, owned
-//             by the same role, its URL in <NAME>_DATABASE_URL.
+//             by the same role, its URL in <NAME>_DATABASE_URL;
+//   mail      nothing: the relay of the rack's dev environments (MAIL_SECRETS), one test mailbox they share, is read
+//             from its secret and set on the app; the destroy leaves it alone.
 // The job assumes the role of cloudformation/install-role.yaml of the rack's account first (`role` prints it for the
 // workflow). A rerun of a failed install creates only what is missing.
 //
@@ -24,12 +26,22 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { maskCommand } from './decrypt-secrets.mjs'
 import { parseEnvFile } from './env-file.mjs'
 
-export const RESOURCES = ['bucket', 'database']
+export const RESOURCES = ['bucket', 'database', 'mail']
 
 // The variables of the app each resource sets (apps/installer PROVISIONED_VARIABLES of atex-products/mytype)
 export const PROVISIONED_VARIABLES = {
   bucket: ['S3_BUCKET', 'S3_REGION', 'MEDIA_UPLOAD_ORIGINS'],
   database: ['DATABASE_URL'],
+  mail: [
+    'SMTP_HOST',
+    'SMTP_PORT',
+    'SMTP_SECURE',
+    'SMTP_REQUIRE_TLS',
+    'SMTP_USER',
+    'SMTP_PASSWORD',
+    'NOTIFICATIONS_FROM_ADDRESS',
+    'NOTIFICATIONS_FROM_NAME',
+  ],
 }
 
 // The role of cloudformation/install-role.yaml in the account of each rack whose environments are provisioned
@@ -38,6 +50,14 @@ export const INSTALL_ROLES = {
     role: 'arn:aws:iam::614675827434:role/mytype-runner-install',
     region: 'eu-west-1',
   },
+}
+
+// The secret of the mail relay the install sets on an environment with PROVISION=mail, in the account of each rack
+// that has one: a JSON of host, port, secure, requireTls, user, password, fromAddress, fromName. On atex-dev, a
+// shared Ethereal mailbox (https://ethereal.email): it accepts every mail and delivers none, and shows them to whoever
+// signs in with the same user and password.
+export const MAIL_SECRETS = {
+  'atex-development/atex-dev': 'racks-mail/ethereal',
 }
 
 export const RACKS_POSTGRES_TAG = 'atex:racks-postgres'
@@ -271,6 +291,29 @@ const provisionDatabase = (aws, { app, product, vpc, others, log }) => {
   return variables
 }
 
+/** The variables of the rack's mail relay, from its secret (MAIL_SECRETS); its password masked in the log. */
+export const provisionMail = (aws, { config, log }) => {
+  const id =
+    MAIL_SECRETS[config.CONVOX_RACK] ??
+    fail(`PROVISION asks for mail, but ${config.CONVOX_RACK} has no relay: MAIL_SECRETS of scripts/provision-aws.mjs`)
+  const relay = secretValue(aws, id) ?? fail(`The secret ${id} of the mail relay does not exist`)
+  const missing = ['host', 'port', 'user', 'password', 'fromAddress'].filter((key) => !relay[key])
+  if (missing.length > 0) {
+    fail(`The secret ${id} of the mail relay has no ${missing.join(', ')}`)
+  }
+  log(maskCommand(relay.password))
+  return {
+    SMTP_HOST: relay.host,
+    SMTP_PORT: String(relay.port),
+    SMTP_SECURE: String(relay.secure ?? 'false'),
+    SMTP_REQUIRE_TLS: String(relay.requireTls ?? 'false'),
+    SMTP_USER: relay.user,
+    SMTP_PASSWORD: relay.password,
+    NOTIFICATIONS_FROM_ADDRESS: relay.fromAddress,
+    NOTIFICATIONS_FROM_NAME: relay.fromName ?? '',
+  }
+}
+
 /**
  * Creates what PROVISION asks for. Returns the variables to set on the app from it and the policy to attach to the
  * app's role (undefined without a bucket): nothing for an environment file without PROVISION. `aws` runs the AWS CLI
@@ -284,10 +327,10 @@ export const provisionAws = ({ config, app, product, aws, log }) => {
   }
   const { region } = installRoleFor(config)
   const { routerHost, vpc } = rackOf(aws, config.CONVOX_RACK)
-  let variables = {}
+  const variables = {}
   let policyArn
   if (asked.includes('database')) {
-    variables = provisionDatabase(aws, { app, product, vpc, others, log })
+    Object.assign(variables, provisionDatabase(aws, { app, product, vpc, others, log }))
   }
   if (asked.includes('bucket')) {
     const created = provisionBucket(aws, { config, app, product, routerHost })
@@ -295,6 +338,9 @@ export const provisionAws = ({ config, app, product, aws, log }) => {
     variables.S3_BUCKET = created.bucket
     variables.S3_REGION = region
     variables.MEDIA_UPLOAD_ORIGINS = `https://${created.bucket}.s3.${region}.amazonaws.com`
+  }
+  if (asked.includes('mail')) {
+    Object.assign(variables, provisionMail(aws, { config, log }))
   }
   return { variables, policyArn }
 }
