@@ -4,7 +4,8 @@ AWSTemplateFormatVersion: '2010-09-09'
 # cloudformation/environment-resources.yaml (its bucket and its managed policy), and the environment's database and
 # role on the Postgres the racks of the account share, through the RDS Data API as its `provisioner` role
 # (atex-contributor scripts/racks-postgres-provisioner.sh); and the `deprovision` job of destroy-product.yml, to delete
-# them once the app is gone (scripts/deprovision-aws.mjs). Deployed by hand once per account, stack
+# them once the app is gone (scripts/deprovision-aws.mjs); and to read the certificates of an environment's custom
+# domains before its install (scripts/check-certs.mjs). Deployed by hand once per account, stack
 # mytype-runner-install; its ARN goes into INSTALL_ROLES of scripts/provision-aws.mjs.
 #
 # Only a job of atex-ci/mytype-runner that runs in its GitHub environment `install` can assume it: a job's OIDC token
@@ -121,6 +122,12 @@ Resources:
                   - iam:ListPolicyVersions
                   - iam:TagPolicy
                 Resource: !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:policy/mytype-runner/*'
+              # The certificates of the custom domains, read before the install creates anything (scripts/check-certs.mjs)
+              - Effect: Allow
+                Action:
+                  - acm:ListCertificates
+                  - acm:DescribeCertificate
+                Resource: '*'
               # The racks' Postgres: found by its tag and its VPC, written to as `provisioner`
               - Effect: Allow
                 Action:

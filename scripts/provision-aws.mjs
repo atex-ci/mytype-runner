@@ -71,6 +71,14 @@ export const installRoleFor = (config) => {
   )
 }
 
+/**
+ * The role and the region the `secrets` job assumes: the install's, for an environment with something to provision;
+ * for one with custom domains only, the role of its rack's account when there is one, to read its certificates
+ * (scripts/check-certs.mjs). Nothing otherwise.
+ */
+export const accountRoleFor = (config) =>
+  installRoleFor(config) ?? ((config.DOMAINS ?? '').trim() !== '' ? INSTALL_ROLES[config.CONVOX_RACK] : undefined)
+
 /** The stack of a rack, its name after the organization's. */
 export const rackStack = (rack) => rack.split('/').at(-1)
 
@@ -285,7 +293,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       fail('Usage: provision-aws.mjs role')
     }
     const config = parseEnvFile(Buffer.from(process.env.ENV_FILE_CONTENT ?? '', 'base64').toString('utf8'))
-    const found = installRoleFor(config)
+    const found = accountRoleFor(config)
     console.log(`role=${found?.role ?? ''}`)
     console.log(`region=${found?.region ?? ''}`)
   } catch (error) {
