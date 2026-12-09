@@ -3,7 +3,8 @@ AWSTemplateFormatVersion: '2010-09-09'
 # environment's file asks for in PROVISION (scripts/provision-aws.mjs): the stack <environment>-resources of
 # cloudformation/environment-resources.yaml (its bucket and its managed policy), and the environment's database and
 # role on the Postgres the racks of the account share, through the RDS Data API as its `provisioner` role
-# (atex-contributor scripts/racks-postgres-provisioner.sh); and the `deprovision` job of destroy-product.yml, to delete
+# (atex-contributor scripts/racks-postgres-provisioner.sh), and the mail relay of the dev environments it reads from
+# racks-mail/*; and the `deprovision` job of destroy-product.yml, to delete
 # them once the app is gone (scripts/deprovision-aws.mjs); and to read the certificates of an environment's custom
 # domains before its install (scripts/check-certs.mjs). Deployed by hand once per account, stack
 # mytype-runner-install; its ARN goes into INSTALL_ROLES of scripts/provision-aws.mjs.
@@ -142,6 +143,12 @@ Resources:
                   - secretsmanager:DescribeSecret
                   - secretsmanager:GetSecretValue
                 Resource: !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:racks-postgres/*/provisioner-*'
+              # The mail relay the dev environments share (MAIL_SECRETS of scripts/provision-aws.mjs), read only
+              - Effect: Allow
+                Action:
+                  - secretsmanager:DescribeSecret
+                  - secretsmanager:GetSecretValue
+                Resource: !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:racks-mail/*'
               # The DATABASE_URL of each environment it creates, tagged, and only those read back (a rerun)
               - Effect: Allow
                 Action:
