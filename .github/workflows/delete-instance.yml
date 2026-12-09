@@ -28,8 +28,6 @@ jobs:
   main:
     runs-on: ubuntu-latest
     env:
-      SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
-      LOGTAIL_AUTH_TOKEN: ${{ secrets.LOGTAIL_AUTH_TOKEN }}    
       CONVOX_TOKEN: ${{ secrets.CONVOX_TOKEN }}
       CUSTOMER_ID: ${{ github.event.inputs.CUSTOMER_ID }}
       ACTOR: ${{ github.event.inputs.ACTOR }}
@@ -127,3 +125,20 @@ jobs:
       - name: BUILD
         run: |            
           ./shared/build/boot.sh "${{ github.event.inputs.GIT_BRANCH}}" "${{ steps.jobs.outputs.html_url }}" "${{ github.event.inputs.CUSTOMER_ID }}" "${{ secrets.SALT }}" destroy
+
+      # The Sentry project and the Logtail source of the instance, deleted once the branch's destroy is done, by the
+      # code that made them (scripts/provision-logging.mjs of this repository, checked out beside the branch): the
+      # tokens of Sentry and Logtail reach this step alone.
+      - name: checkout of this repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          path: .runner
+          persist-credentials: false
+
+      - name: Delete the Sentry project and the Logtail source
+        env:
+          SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
+          LOGTAIL_AUTH_TOKEN: ${{ secrets.LOGTAIL_AUTH_TOKEN }}
+          PRODUCT: mytype
+          ENVIRONMENT: ${{ github.event.inputs.CUSTOMER_ID }}
+        run: node .runner/scripts/provision-logging.mjs delete
