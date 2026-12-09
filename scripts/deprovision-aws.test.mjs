@@ -49,6 +49,23 @@ describe('deprovisionAws', () => {
     )
   })
 
+  it('drops the other databases of DATABASES before the role that owns them', () => {
+    const aws = account()
+    provisionAws({ config: { ...config, DATABASES: 'analysis' }, app: APP, product: 'insights', aws: aws.aws, log: () => {} })
+    aws.state.statements.length = 0
+
+    deprovision(aws, { DATABASES: 'analysis' })
+
+    assert.deepEqual(aws.state.databases, [])
+    assert.deepEqual(aws.state.roles, [])
+    const drops = aws.state.statements.map(({ sql }) => sql)
+    assert.deepEqual(drops, [
+      'DROP DATABASE IF EXISTS contributor_demo_dev_analysis WITH (FORCE)',
+      'DROP DATABASE IF EXISTS contributor_demo_dev WITH (FORCE)',
+      'DROP ROLE IF EXISTS contributor_demo_dev',
+    ])
+  })
+
   it('deletes nothing for a file without PROVISION', () => {
     const aws = provisioned()
 
@@ -120,16 +137,22 @@ describe('planLines', () => {
     assert.deepEqual(planLines(ENV_FILE), [
       'rack=atex-development/atex-dev',
       'provision=database,bucket',
+      'databases=',
       'role=arn:aws:iam::614675827434:role/mytype-runner-install',
       'region=eu-west-1',
       'logging=false',
     ])
   })
 
+  it('gives DATABASES, the other databases the deprovision drops', () => {
+    assert.ok(planLines(`${ENV_FILE}DATABASES=analysis\n`).includes('databases=analysis'))
+  })
+
   it('says whether the install created the logging, on any rack: the logging job deletes it', () => {
     assert.deepEqual(planLines('CONVOX_RACK=atex-cloud/lac-prod\nLOGGING=true\n'), [
       'rack=',
       'provision=',
+      'databases=',
       'role=',
       'region=',
       'logging=true',
@@ -138,7 +161,7 @@ describe('planLines', () => {
 
   it('is empty without a file or without PROVISION: the deprovision job is skipped', () => {
     for (const text of [undefined, 'CONVOX_RACK=atex-cloud/lac-prod\n']) {
-      assert.deepEqual(planLines(text), ['rack=', 'provision=', 'role=', 'region=', 'logging=false'])
+      assert.deepEqual(planLines(text), ['rack=', 'provision=', 'databases=', 'role=', 'region=', 'logging=false'])
     }
   })
 })

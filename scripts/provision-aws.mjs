@@ -8,7 +8,9 @@
 //   database  the environment's role and database, of the same name, with its `keycloak` schema, on the Postgres the
 //             racks of the rack's VPC share (the Aurora cluster tagged atex:racks-postgres=true), created through the
 //             RDS Data API as its `provisioner` role; the DATABASE_URL is kept in Secrets Manager as
-//             racks-postgres/<cluster>/<database>, so a rerun reuses it;
+//             racks-postgres/<cluster>/<database>, so a rerun reuses it. With DATABASES=<name>,… (the product's other
+//             databases, apps/installer `databases` of atex-products/mytype), also <database>_<name> for each, owned
+//             by the same role, its URL in <NAME>_DATABASE_URL;
 //   mail      nothing: the relay of the rack's dev environments (MAIL_SECRETS), one test mailbox they share, is read
 //             from its secret and set on the app; the destroy leaves it alone.
 // The job assumes the role of cloudformation/install-role.yaml of the rack's account first (`role` prints it for the
@@ -67,6 +69,39 @@ const fail = (message) => {
   throw new Error(message)
 }
 
+const DATABASE_NAME = /^[a-z][a-z0-9]*$/
+
+/** The variable of the URL of one of the environment's other databases (DATABASES). */
+export const databaseVariable = (name) => `${name.toUpperCase()}_DATABASE_URL`
+
+/**
+ * The environment's other databases, DATABASES: none, or names of lowercase letters and digits, only with the
+ * database they are created beside.
+ */
+export const databaseList = ({ DATABASES: list = '', ...config }) => {
+  const asked = list
+    .split(',')
+    .map((name) => name.trim())
+    .filter((name) => name !== '')
+  if (asked.length === 0) {
+    return []
+  }
+  const wrong = asked.filter((name) => !DATABASE_NAME.test(name))
+  if (wrong.length > 0) {
+    fail(`DATABASES names what is not a database name (lowercase letters and digits): ${wrong.join(', ')}`)
+  }
+  if (!provisionList(config).includes('database')) {
+    fail('DATABASES names databases the install creates only with PROVISION=database')
+  }
+  return asked
+}
+
+/** The variables of the app the install sets for what the environment file asks it to create. */
+export const provisionedVariableNames = (config) => [
+  ...provisionList(config).flatMap((resource) => PROVISIONED_VARIABLES[resource]),
+  ...databaseList(config).map(databaseVariable),
+]
+
 /** What the environment file asks the install to create: none, or some of RESOURCES. */
 export const provisionList = ({ PROVISION: list = '' }) => {
   const asked = list
@@ -107,6 +142,9 @@ export const bucketName = (rack, app) => `${rackStack(rack)}-${app}-files`
 
 /** The role and the database of an environment: its name, with underscores. */
 export const databaseName = (app) => app.replaceAll('-', '_')
+
+/** Another database of the environment (DATABASES): its own database's name, then this one's. */
+export const otherDatabaseName = (app, name) => `${databaseName(app)}_${name}`
 
 /**
  * The origin the browser uploads from: the URL Convox gives the service of the environment's first public URL
@@ -180,9 +218,10 @@ export const secretValue = (aws, id) => {
 
 /**
  * The environment's role, database and keycloak schema, each created if missing, with the password of its secret
- * (made first, so a failed run leaves nothing behind it cannot pick up again). Returns the DATABASE_URL.
+ * (made first, so a failed run leaves nothing behind it cannot pick up again), and its other databases (`others`,
+ * DATABASES) owned by the role. Returns the variables: DATABASE_URL and one URL per other database.
  */
-const provisionDatabase = (aws, { app, product, vpc, log }) => {
+const provisionDatabase = (aws, { app, product, vpc, others, log }) => {
   const cluster = racksPostgres(aws, vpc)
   const id = cluster.DBClusterIdentifier
   const database = databaseName(app)
@@ -238,7 +277,18 @@ const provisionDatabase = (aws, { app, product, vpc, log }) => {
   sql('postgres', `REVOKE ALL ON DATABASE ${database} FROM PUBLIC`)
   // Keycloak keeps its tables there and does not create it
   sql(database, `CREATE SCHEMA IF NOT EXISTS keycloak AUTHORIZATION ${database}`)
-  return secret.url
+  const variables = { DATABASE_URL: secret.url }
+  for (const other of others) {
+    const name = otherDatabaseName(app, other)
+    if (!exists(`SELECT count(*) FROM pg_database WHERE datname = '${name}'`)) {
+      sql('postgres', `CREATE DATABASE ${name} OWNER ${database}`)
+    }
+    sql('postgres', `REVOKE ALL ON DATABASE ${name} FROM PUBLIC`)
+    const url = `postgres://${database}:${secret.password}@${secret.host}:${secret.port}/${name}`
+    log(maskCommand(url))
+    variables[databaseVariable(other)] = url
+  }
+  return variables
 }
 
 /** The variables of the rack's mail relay, from its secret (MAIL_SECRETS); its password masked in the log. */
@@ -271,6 +321,7 @@ export const provisionMail = (aws, { config, log }) => {
  */
 export const provisionAws = ({ config, app, product, aws, log }) => {
   const asked = provisionList(config)
+  const others = databaseList(config)
   if (asked.length === 0) {
     return { variables: {}, policyArn: undefined }
   }
@@ -279,7 +330,7 @@ export const provisionAws = ({ config, app, product, aws, log }) => {
   const variables = {}
   let policyArn
   if (asked.includes('database')) {
-    variables.DATABASE_URL = provisionDatabase(aws, { app, product, vpc, log })
+    Object.assign(variables, provisionDatabase(aws, { app, product, vpc, others, log }))
   }
   if (asked.includes('bucket')) {
     const created = provisionBucket(aws, { config, app, product, routerHost })

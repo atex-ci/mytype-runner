@@ -4,7 +4,9 @@ import { describe, it } from 'node:test'
 import { account, CLUSTER_ARN, PROVISIONER_ARN } from './aws-test-helpers.mjs'
 import {
   bucketName,
+  databaseList,
   databaseName,
+  databaseVariable,
   installRoleFor,
   provisionAws,
   provisionList,
@@ -44,6 +46,20 @@ describe('provisionList', () => {
 
   it('refuses what the install cannot create', () => {
     assert.throws(() => provisionList({ PROVISION: 'database,queue' }), /cannot create: queue/)
+  })
+})
+
+describe('databaseList', () => {
+  it('is empty without DATABASES, the names otherwise, each with its variable', () => {
+    assert.deepEqual(databaseList(config), [])
+    assert.deepEqual(databaseList({ ...config, DATABASES: ' analysis, ' }), ['analysis'])
+    assert.equal(databaseVariable('analysis'), 'ANALYSIS_DATABASE_URL')
+  })
+
+  it('refuses a name that is not a database name, and databases without the database they go beside', () => {
+    assert.throws(() => databaseList({ ...config, DATABASES: 'analysis;drop' }), /not a database name/)
+    assert.throws(() => databaseList({ ...config, DATABASES: 'Analysis' }), /not a database name/)
+    assert.throws(() => databaseList({ ...config, PROVISION: 'bucket', DATABASES: 'analysis' }), /only with PROVISION=database/)
   })
 })
 
@@ -172,6 +188,35 @@ describe('provisionAws', () => {
     const created = state.calls.findIndex(([call]) => call === 'secretsmanager create-secret')
     const role = state.calls.findIndex(([call, input]) => call === 'rds-data execute-statement' && input.sql.startsWith('CREATE ROLE'))
     assert.ok(created < role)
+  })
+
+  it('creates the other databases of DATABASES, owned by the role, each URL in its variable and masked', () => {
+    const { state, aws } = account()
+
+    const { variables, logs } = provision(aws, { PROVISION: 'database', DATABASES: 'analysis' })
+
+    const secret = JSON.parse(state.secrets['racks-postgres/dev-racks-postgres/contributor_demo_dev'])
+    const url = `postgres://contributor_demo_dev:${secret.password}@dev-racks-postgres.cluster-abc.eu-west-1.rds.amazonaws.com:5432/contributor_demo_dev_analysis`
+    assert.deepEqual(variables, { DATABASE_URL: secret.url, ANALYSIS_DATABASE_URL: url })
+    assert.ok(logs.includes(`::add-mask::${url}`))
+    assert.deepEqual(
+      state.statements.filter(({ sql }) => /contributor_demo_dev_analysis/.test(sql) && !sql.startsWith('SELECT')).map(({ database, sql }) => [database, sql]),
+      [
+        ['postgres', 'CREATE DATABASE contributor_demo_dev_analysis OWNER contributor_demo_dev'],
+        ['postgres', 'REVOKE ALL ON DATABASE contributor_demo_dev_analysis FROM PUBLIC'],
+      ]
+    )
+    assert.deepEqual(state.databases, ['contributor_demo_dev', 'contributor_demo_dev_analysis'])
+  })
+
+  it('creates on a rerun only the other databases that are missing', () => {
+    const { state, aws } = account()
+    provision(aws, { PROVISION: 'database', DATABASES: 'analysis' })
+    state.statements.length = 0
+
+    provision(aws, { PROVISION: 'database', DATABASES: 'analysis' })
+
+    assert.ok(!state.statements.some(({ sql }) => sql.startsWith('CREATE DATABASE')))
   })
 
   it("picks up a failed run's secret: the same password, only what is missing created", () => {

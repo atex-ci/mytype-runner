@@ -379,6 +379,31 @@ describe('prepareApp, for an environment file that asks to provision', () => {
     assert.deepEqual(r.aws.state.calls, [])
   })
 
+  it('creates the other databases of DATABASES and sets their URLs; refuses VARIABLES that set one', async () => {
+    const withOthers = provisioned.replace('PROVISION=database,bucket\n', 'PROVISION=database,bucket\nDATABASES=analysis\n')
+    const r = await prepareProvisioned({ ENV_FILE_CONTENT: b64(withOthers) })
+
+    await r.result
+    assert.match(r.variables(), /\nANALYSIS_DATABASE_URL=postgres:\/\/contributor_test:[0-9a-f]{48}@[^/]+\/contributor_test_analysis\n/)
+
+    const typed = `${text}ANALYSIS_DATABASE_URL=postgres://typed\n`
+    const refused = await prepareProvisioned({
+      ENV_FILE_CONTENT: b64(withOthers),
+      ENVELOPE: await encrypt(typed, keys.publicKey, CONTEXT),
+    })
+    await assert.rejects(refused.result, /VARIABLES sets what the install provisions: ANALYSIS_DATABASE_URL/)
+    assert.equal(refused.calls(), '')
+  })
+
+  it('refuses DATABASES without PROVISION=database, before the rack is touched', async () => {
+    const r = await prepareProvisioned({
+      ENV_FILE_CONTENT: b64(provisioned.replace('PROVISION=database,bucket\n', 'PROVISION=bucket\nDATABASES=analysis\n')),
+    })
+
+    await assert.rejects(r.result, /only with PROVISION=database/)
+    assert.equal(r.calls(), '')
+  })
+
   it('refuses a PROVISION it cannot create, before the rack is touched', async () => {
     const r = await prepareProvisioned({ ENV_FILE_CONTENT: b64(provisioned.replace('database,bucket', 'queue')) })
 
