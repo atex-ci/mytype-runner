@@ -45,13 +45,9 @@ on:
       OPERATION:
         type: string
         default: full
-      ECS_ROLE_ARN:
-        description: 'role the ECS deploy assumes (OIDC); empty for a product with no ECS environment'
-        type: string
-        default: ''
 
-# No job has id-token: write but the ECS deploy: a step that has it can mint an OIDC token, and every step of a
-# job runs the branch's code (install scripts, deploy scripts).
+# No job has id-token: write: a step that has it can mint an OIDC token, and every step of a job runs the branch's
+# code (install scripts, deploy scripts).
 permissions:
   contents: read
 
@@ -226,16 +222,12 @@ jobs:
             echo "target=$(sed -n 's/^TARGET=//p' "$file")"
           } >> "$GITHUB_OUTPUT"
 
-      - name: ECS is for manual deploys
-        if: steps.environment.outputs.target == 'ecs' && inputs.TEST_SUITE_RUN_ID != ''
+      - name: Only Convox is deployed
+        if: steps.environment.outputs.file != '' && steps.environment.outputs.target != 'convox'
+        env:
+          TARGET: ${{ steps.environment.outputs.target }}
         run: |
-          echo "::error::$ENVIRONMENT is deployed to ECS, from the deploy tool only: a push does not deploy it"
-          exit 1
-
-      - name: ECS needs a role
-        if: steps.environment.outputs.target == 'ecs' && inputs.ECS_ROLE_ARN == ''
-        run: |
-          echo "::error::$PRODUCT has no ECS role: $ENVIRONMENT cannot be deployed to ECS"
+          echo "::error::$ENVIRONMENT has TARGET '$TARGET': only an environment on convox is deployed"
           exit 1
 
       # The suite of a manual deploy is a run of its own, which the cancellation of this one does not reach.
@@ -321,111 +313,4 @@ jobs:
         env:
           DEPLOY_ENV_FILE: ${{ needs.gate.outputs.file }}
           CONVOX_TOKEN: ${{ secrets.CONVOX_TOKEN }}
-        run: node shared/build/scripts/products/deploy.mjs "$DEPLOY_ENV_FILE"
-
-  # ECS, from the deploy tool only: a push (it carries its router's TEST_SUITE_RUN_ID) never gets here. The role
-  # is the caller's input (a repository variable), not a value of the branch's environment file, so a branch cannot
-  # pick it.
-  deploy-ecs:
-    needs: gate
-    if: needs.gate.outputs.target == 'ecs' && inputs.TEST_SUITE_RUN_ID == '' && inputs.ECS_ROLE_ARN != ''
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      id-token: write
-    env:
-      GH_PASSWORD: ${{ secrets.GH_PASSWORD }}
-    steps:
-      # Same checkout as route.yml: the commit, even when its branch is already gone.
-      - name: checkout
-        env:
-          GIT_BRANCH: ${{ inputs.GIT_BRANCH }}
-          GIT_SHA: ${{ inputs.GIT_SHA }}
-          REPO_URL: https://${{ github.repository_owner }}:${{ secrets.GH_PASSWORD }}@github.com/atex-products/mytype.git
-        run: |
-          git config --global http.sslverify false
-          if [ -z "$GIT_SHA" ]; then
-            git clone --branch "$GIT_BRANCH" "$REPO_URL" .
-          else
-            git clone "$REPO_URL" .
-            git fetch origin "$GIT_SHA"
-            git checkout -B "$GIT_BRANCH" "$GIT_SHA"
-          fi
-
-      # Same Node policy as route.yml: .nvmrc, floored at the oldest LTS we build on.
-      - name: Resolve Node version
-        id: node-version
-        run: |
-          MIN_NODE=22
-          want=$(tr -dc '0-9.' < .nvmrc 2>/dev/null || true)
-          major=${want%%.*}
-          case "$major" in
-            ''|*[!0-9]*) resolved=$MIN_NODE ;;
-            *) if [ "$major" -lt "$MIN_NODE" ]; then resolved=$MIN_NODE; else resolved=$want; fi ;;
-          esac
-          echo "version=$resolved" >> "$GITHUB_OUTPUT"
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: ${{ steps.node-version.outputs.version }}
-
-      - uses: pnpm/action-setup@v4
-        with:
-          version: 11
-          run_install: false
-
-      - name: Get pnpm store directory
-        id: pnpm-cache
-        run: echo "STORE_PATH=$(pnpm store path)" >> "$GITHUB_OUTPUT"
-
-      - name: Restore cached pnpm dependencies
-        uses: actions/cache/restore@v3
-        with:
-          path: ${{ steps.pnpm-cache.outputs.STORE_PATH }}
-          key: ${{ runner.os }}-pnpm-store-${{ hashFiles('**/pnpm-lock.yaml') }}
-
-      - name: Install dependencies
-        run: pnpm install
-
-      - name: Region of the environment
-        id: region
-        env:
-          DEPLOY_ENV_FILE: ${{ needs.gate.outputs.file }}
-        run: echo "value=$(sed -n 's/^AWS_REGION=//p' "$DEPLOY_ENV_FILE")" >> "$GITHUB_OUTPUT"
-
-      - name: AWS credentials (OIDC)
-        uses: aws-actions/configure-aws-credentials@v4
-        with:
-          role-to-assume: ${{ inputs.ECS_ROLE_ARN }}
-          aws-region: ${{ steps.region.outputs.value }}
-
-      # Services of the environment that live in other repositories (ECS_COMPANIONS of the environment file, e.g. an
-      # API), deployed before the product with the same script and role: each is cloned at its ref and deployed from
-      # its root with its own environment file. deploy.mjs validates the entries (atex-products repositories only).
-      # An environment file without ECS_COMPANIONS, or a branch older than the key, skips this step.
-      - name: Deploy the companion services
-        env:
-          DEPLOY_ENV_FILE: ${{ needs.gate.outputs.file }}
-          OWNER: ${{ github.repository_owner }}
-        run: |
-          if ! grep -q '^ECS_COMPANIONS=' "$DEPLOY_ENV_FILE"; then
-            echo "No companion services"
-            exit 0
-          fi
-          deploy="$GITHUB_WORKSPACE/shared/build/scripts/products/deploy.mjs"
-          companions=$(node "$deploy" --companions "$DEPLOY_ENV_FILE")
-          n=0
-          while read -r repo ref file; do
-            [ -n "$repo" ] || continue
-            n=$((n + 1))
-            dir="$RUNNER_TEMP/companion-$n"
-            echo "::group::$repo@$ref ($file)"
-            git clone --quiet --depth 1 --branch "$ref" "https://$OWNER:$GH_PASSWORD@github.com/$repo.git" "$dir"
-            (cd "$dir" && git log -1 --format='%H %s' && node "$deploy" "$file")
-            echo "::endgroup::"
-          done <<< "$companions"
-
-      - name: Deploy
-        env:
-          DEPLOY_ENV_FILE: ${{ needs.gate.outputs.file }}
         run: node shared/build/scripts/products/deploy.mjs "$DEPLOY_ENV_FILE"

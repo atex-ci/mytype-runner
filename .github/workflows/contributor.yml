@@ -57,9 +57,7 @@ concurrency:
     format('{0}-{1}', inputs.GIT_BRANCH, inputs.ENVIRONMENT || 'contributor-dev') }}
   cancel-in-progress: ${{ inputs.TEST_SUITE_RUN_ID != '' && inputs.GIT_BRANCH != 'main' }}
 
-# The caller's permissions are the most the called workflow's jobs can have: its deploy-ecs job is the only one that
-# asks for id-token: write (an OIDC token is minted by a step that has it, and every step of a job runs the branch's
-# code), and it runs only where ECS_ROLE_ARN is given.
+# The caller's permissions are the most the called workflow's jobs can have: none of them needs more than reading.
 permissions:
   contents: read
 
@@ -67,7 +65,6 @@ jobs:
   pipeline:
     permissions:
       contents: read
-      id-token: write
     uses: ./.github/workflows/product-pipeline.yml
     secrets: inherit
     with:
@@ -78,4 +75,3 @@ jobs:
       TEST_SUITE_RUN_ID: ${{ inputs.TEST_SUITE_RUN_ID }}
       ENVIRONMENT: ${{ inputs.ENVIRONMENT }}
       OPERATION: ${{ inputs.OPERATION }}
-      ECS_ROLE_ARN: ${{ vars.CONTRIBUTOR_STAGING_ROLE_ARN }}
