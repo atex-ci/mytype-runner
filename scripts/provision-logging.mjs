@@ -1,29 +1,39 @@
 #!/usr/bin/env node
 
-// The logging of an environment of a product, for an environment file with LOGGING=true (the installer writes it,
-// always for production, by choice for dev and staging), as setup-new-instance.yml does for a MyType instance:
+// The logging of an environment, MyType's and every product's: the one code that creates and deletes the Sentry
+// projects and the Logtail sources of the environments (PMC-6707).
 //   Sentry   the project named after the environment, in the product's team of the organization (SENTRY_TEAMS); its
-//            DSN is SENTRY_DSN and the environment's type SENTRY_ENVIRONMENT
+//            DSN is SENTRY_DSN (and MyType's SENTRY_CLIENT_DSN), the environment's type SENTRY_ENVIRONMENT
 //   Logtail  the source named after the environment (Better Stack Telemetry); its token is LOGTAIL_KEY and its host
 //            LOGTAIL_INGESTION_HOST
-// The environment's name starts with the product's (contributor-salerno, contributor-salerno-staging): Sentry's
-// project names are unique in the organization, so a customer with MyType (salerno) and a product never clash, and a
-// filter on the product's name lists its projects alone. A name without that prefix is refused.
-// prepare-app.mjs creates them in the `secrets` job of install-product.yml and sets their variables on the app; the
-// `logging` job of destroy-product.yml deletes them once the app is gone. Both run code of this repository only: the
-// tokens of the organization (SENTRY_AUTH_TOKEN, LOGTAIL_AUTH_TOKEN) never reach a job that runs a branch's code. What
+// A product's environment is named after the product first (contributor-salerno, contributor-salerno-staging); a
+// MyType environment after the customer alone (salerno, salerno-staging), and never after a product's prefix. Sentry's
+// project names are unique in the organization, so a customer with MyType and a product never clash, and a filter on
+// the product's name lists its projects alone (loggingName).
+// For a product, LOGGING=true of the environment file asks for it (the installer writes it, always for production, by
+// choice for dev and staging): prepare-app.mjs creates them in the `secrets` job of install-product.yml and sets their
+// variables on the app; the `logging` job of destroy-product.yml deletes them once the app is gone. For MyType,
+// `create` in the file's LOGTAIL_KEY, SENTRY_DSN or SENTRY_CLIENT_DSN asks for it: setup-new-instance.yml creates them
+// before any code of the branch runs and puts their values in the file (provisionMyTypeLogging), delete-instance.yml
+// deletes them once the branch's destroy is done. Only code of this repository holds LOGTAIL_AUTH_TOKEN; what
 // exists already is reused, so a rerun of a failed install creates only what is missing; what is gone already is not
 // an error for the delete.
 //
 //   PRODUCT=… ENVIRONMENT=… node scripts/provision-logging.mjs delete
+//   ENV_FILE_NAME=… OPENED_FILE=… node scripts/provision-logging.mjs mytype
+import { appendFileSync, readFileSync, writeFileSync } from 'node:fs'
 import { pathToFileURL } from 'node:url'
 import { maskCommand } from './decrypt-secrets.mjs'
+import { parseEnvFile } from './env-file.mjs'
 
 export const SENTRY_API = 'https://sentry.io/api/0'
 export const SENTRY_ORG = 'atex-global-media-vc'
 // The team of a product's projects; MyType's team for a product not listed
 export const SENTRY_TEAMS = { contributor: 'contributor-portal' }
 export const SENTRY_TEAM = 'atex-global-media'
+export const MYTYPE = 'mytype'
+// The names of the products whose environments are named after them (`<product>-…`): no MyType environment is
+export const PRODUCTS = ['contributor', 'insights', 'kayak']
 export const LOGTAIL_API = 'https://logs.betterstack.com/api/v1'
 
 // The variables of the app the logging sets (apps/installer PROVISIONED_VARIABLES of atex-products/mytype)
@@ -69,9 +79,21 @@ const refused = (what, status) => fail(`${what} failed: HTTP ${status}`)
 /** The Sentry team of `product`'s projects. */
 export const sentryTeamOf = (product) => SENTRY_TEAMS[product] ?? SENTRY_TEAM
 
-/** The name of the project and of the source of an environment: the environment's, which starts with the product's. */
-export const loggingName = (product, app) =>
-  app.startsWith(`${product}-`) ? app : fail(`The environment ${app} does not start with ${product}-: no logging is made for it`)
+/**
+ * The name of the project and of the source of an environment: the environment's, which starts with the product's
+ * but for MyType's, which starts with no product's.
+ */
+export const loggingName = (product, app) => {
+  if (product !== MYTYPE) {
+    return app.startsWith(`${product}-`)
+      ? app
+      : fail(`The environment ${app} does not start with ${product}-: no logging is made for it`)
+  }
+  const taken = PRODUCTS.find((other) => app.startsWith(`${other}-`))
+  return taken
+    ? fail(`The MyType environment ${app} starts with ${taken}-, the prefix of the ${taken}'s: no logging is made for it`)
+    : app
+}
 
 /**
  * Sentry's project of `name`, in `team`: `dsn` creates it unless it exists and gives its public DSN, `remove` deletes
@@ -158,6 +180,48 @@ export const logtailSources = ({ token, fetch: fetchImpl = fetch }) => {
   }
 }
 
+// What a MyType environment file holds where it asks for a project or a source (apps/installer enableLoggingOnEnv)
+const CREATE = /^"?create"?$/
+
+/** `text` with each of `values` on a line of its own, `KEY="value"`, in place of the line that had the key. */
+const withValues = (text, values) => {
+  const keys = Object.keys(values)
+  const replaced = (line) => keys.some((key) => new RegExp(`^(?:export\\s+)?${key}=`).test(line.trim()))
+  const kept = text.split('\n').filter((line) => line.trim() !== '' && !replaced(line))
+  return `${[...kept, ...keys.map((key) => `${key}="${values[key]}"`)].join('\n')}\n`
+}
+
+/**
+ * The logging of a MyType install, before any code of its branch runs: for each of LOGTAIL_KEY, SENTRY_DSN and
+ * SENTRY_CLIENT_DSN that is `create` in its environment file `text`, the Sentry project or the Logtail source of the
+ * environment, whose values take the place of `create` (LOGTAIL_INGESTION_HOST with LOGTAIL_KEY). Returns the file
+ * and the Sentry project's name, '' when none was asked. `log` prints the workflow commands that mask the values.
+ */
+export const provisionMyTypeLogging = async ({ text, app, sentry, logtail, log }) => {
+  const config = parseEnvFile(text.replace(/^export\s+/gm, ''))
+  const asked = (key) => CREATE.test(config[key] ?? '')
+  const dsnKeys = ['SENTRY_DSN', 'SENTRY_CLIENT_DSN'].filter(asked)
+  if (dsnKeys.length === 0 && !asked('LOGTAIL_KEY')) {
+    return { text, project: '' }
+  }
+  const name = loggingName(MYTYPE, app)
+  const values = {}
+  if (dsnKeys.length > 0) {
+    const dsn = await sentry(MYTYPE).dsn(name)
+    log(maskCommand(dsn))
+    for (const key of dsnKeys) {
+      values[key] = dsn
+    }
+  }
+  if (asked('LOGTAIL_KEY')) {
+    const { key, host } = await logtail().source(name)
+    log(maskCommand(key))
+    Object.assign(values, { LOGTAIL_KEY: key, LOGTAIL_INGESTION_HOST: host })
+  }
+  log(`Logging of ${name}: ${Object.keys(values).join(', ')} set in the environment file`)
+  return { text: withValues(text, values), project: dsnKeys.length > 0 ? name : '' }
+}
+
 /**
  * Creates the logging the environment file asks for and returns the variables to set on the app from it, masked
  * before they are returned (`log` prints the workflow commands): nothing without LOGGING=true. `sentry` and `logtail`
@@ -194,20 +258,47 @@ export const loggingClients = (env) => ({
   logtail: () => logtailSources({ token: env.LOGTAIL_AUTH_TOKEN }),
 })
 
+/**
+ * The `mytype` command of setup-new-instance.yml: the logging of the MyType environment file the previous step opened
+ * into OPENED_FILE (its base64), written back with the values; SENTRY_PROJECT, for the branch's install that sets up
+ * the project's alerts, goes to the job's next steps through GITHUB_ENV.
+ */
+const provisionOpenedFile = async (env) => {
+  const { OPENED_FILE: file = '', ENV_FILE_NAME: app = '', GITHUB_ENV: githubEnv = '' } = env
+  const { ENV_FILE_NAME } = await import('./open-env-file.mjs')
+  if (file === '') {
+    fail('OPENED_FILE is not set')
+  }
+  if (!ENV_FILE_NAME.test(app)) {
+    fail(`ENV_FILE_NAME is not an environment name: '${app}'`)
+  }
+  const text = Buffer.from(readFileSync(file, 'utf8'), 'base64').toString('utf8')
+  const done = await provisionMyTypeLogging({ text, app, ...loggingClients(env), log: console.log })
+  writeFileSync(file, Buffer.from(done.text).toString('base64'), { mode: 0o600 })
+  if (done.project !== '' && githubEnv !== '') {
+    appendFileSync(githubEnv, `SENTRY_PROJECT=${done.project}\n`)
+  }
+}
+
+const deleteLogging = async (env) => {
+  const { ENVIRONMENT: app = '', PRODUCT: product = '' } = env
+  const { ENVIRONMENT_NAME, PRODUCT_NAME } = await import('./prepare-app.mjs')
+  const { ENV_FILE_NAME } = await import('./open-env-file.mjs')
+  if (!PRODUCT_NAME.test(product)) {
+    fail(`PRODUCT is not a product name: '${product}'`)
+  }
+  // A MyType environment is named as its file (a customer may start with a digit), a product's as its Convox app
+  if (!(product === MYTYPE ? ENV_FILE_NAME : ENVIRONMENT_NAME).test(app)) {
+    fail(`ENVIRONMENT is not an environment name: '${app}'`)
+  }
+  await deprovisionLogging({ app, product, ...loggingClients(env), log: console.log })
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
-    const { ENVIRONMENT: app = '', PRODUCT: product = '' } = process.env
-    const { ENVIRONMENT_NAME, PRODUCT_NAME } = await import('./prepare-app.mjs')
-    if (process.argv[2] !== 'delete') {
-      fail('Usage: provision-logging.mjs delete')
-    }
-    if (!PRODUCT_NAME.test(product)) {
-      fail(`PRODUCT is not a product name: '${product}'`)
-    }
-    if (!ENVIRONMENT_NAME.test(app)) {
-      fail(`ENVIRONMENT is not an environment name: '${app}'`)
-    }
-    await deprovisionLogging({ app, product, ...loggingClients(process.env), log: console.log })
+    const commands = { delete: deleteLogging, mytype: provisionOpenedFile }
+    const command = commands[process.argv[2]] ?? fail('Usage: provision-logging.mjs delete | mytype')
+    await command(process.env)
   } catch (error) {
     console.error(`::error::${error.message}`)
     process.exit(1)

@@ -6,7 +6,9 @@ import {
   LOGTAIL_API,
   logtailSources,
   loggingAsked,
+  loggingName,
   provisionLogging,
+  provisionMyTypeLogging,
   SENTRY_API,
   sentryProjects,
   sentryTeamOf,
@@ -219,5 +221,102 @@ describe('deprovisionLogging', () => {
       log: (l) => logs.push(l),
     })
     assert.deepEqual(logs, ['No Sentry project contributor-demo-staging', 'No Logtail source contributor-demo-staging'])
+  })
+})
+
+describe('loggingName', () => {
+  it("is a product's environment, which starts with the product's name", () => {
+    assert.equal(loggingName('contributor', 'contributor-salerno'), 'contributor-salerno')
+  })
+
+  it("is a MyType environment as it is named, but never with a product's prefix", () => {
+    assert.equal(loggingName('mytype', 'salerno-staging'), 'salerno-staging')
+    assert.throws(() => loggingName('mytype', 'contributor-salerno'), /starts with contributor-, the prefix of the contributor's/)
+    assert.throws(() => loggingName('mytype', 'kayak-demo'), /starts with kayak-/)
+  })
+})
+
+describe('provisionMyTypeLogging', () => {
+  const FILE = ['ENV_TYPE=staging', 'LOGTAIL_KEY=create', 'SENTRY_DSN=create', 'SENTRY_CLIENT_DSN=create', 'BASE_HREF=salerno-staging', ''].join('\n')
+
+  const provisionMyType = (svc, text = FILE, app = 'salerno-staging') => {
+    const logs = []
+    return { done: provisionMyTypeLogging({ text, app, ...svc, log: (l) => logs.push(l) }), logs }
+  }
+
+  it("creates the project and the source named after the environment, in MyType's team, and puts their values in the file", async () => {
+    const svc = services()
+    const { text, project } = await provisionMyType(svc).done
+
+    assert.equal(project, 'salerno-staging')
+    assert.deepEqual(svc.state.teams, ['atex-global-media'])
+    assert.deepEqual(svc.state.sources.map(({ attributes }) => attributes.name), ['salerno-staging'])
+    assert.equal(
+      text,
+      [
+        'ENV_TYPE=staging',
+        'BASE_HREF=salerno-staging',
+        `SENTRY_DSN="${DSN}"`,
+        `SENTRY_CLIENT_DSN="${DSN}"`,
+        `LOGTAIL_KEY="${SOURCE_TOKEN}"`,
+        'LOGTAIL_INGESTION_HOST="s1.eu-nbg-2.betterstackdata.com"',
+        '',
+      ].join('\n')
+    )
+  })
+
+  it('creates only what the file asks for, and leaves a value typed in the file as it is', async () => {
+    const svc = services()
+    const typed = 'LOGTAIL_KEY=create\nexport SENTRY_DSN="https://typed@o1.ingest.sentry.io/1"\nSENTRY_CLIENT_DSN=\n'
+    const { text, project } = await provisionMyType(svc, typed).done
+
+    assert.equal(project, '')
+    assert.equal(svc.state.projects.size, 0)
+    assert.match(text, /^export SENTRY_DSN="https:\/\/typed@o1.ingest.sentry.io\/1"$/m)
+    assert.match(text, new RegExp(`^LOGTAIL_KEY="${SOURCE_TOKEN}"$`, 'm'))
+  })
+
+  it('creates nothing and needs no token when logging is off', async () => {
+    const untouched = () => assert.fail('no client is made')
+    const off = 'LOGTAIL_KEY=\nSENTRY_DSN=\nSENTRY_CLIENT_DSN=\n'
+
+    assert.deepEqual(
+      await provisionMyTypeLogging({ text: off, app: 'salerno', sentry: untouched, logtail: untouched, log: () => {} }),
+      { text: off, project: '' }
+    )
+  })
+
+  it('masks the DSN and the source token', async () => {
+    const { done, logs } = provisionMyType(services())
+
+    await done
+    assert.ok(logs.includes(`::add-mask::${DSN}`))
+    assert.ok(logs.includes(`::add-mask::${SOURCE_TOKEN}`))
+  })
+
+  it('reuses what a failed run created', async () => {
+    const svc = services({ projects: ['salerno-staging'], sources: [source('1', 'salerno-staging')] })
+    const { text } = await provisionMyType(svc).done
+
+    assert.match(text, /^LOGTAIL_KEY="token-of-salerno-staging"$/m)
+    assert.equal(svc.state.sources.length, 1)
+    assert.deepEqual(svc.state.teams, [])
+  })
+
+  it("refuses an environment named with a product's prefix, before anything is created", async () => {
+    const svc = services()
+
+    await assert.rejects(provisionMyType(svc, FILE, 'contributor-x').done, /starts with contributor-/)
+    assert.deepEqual(svc.state.requests, [])
+  })
+})
+
+describe('deprovisionLogging of a MyType environment', () => {
+  it('deletes the project and the source named after the customer', async () => {
+    const svc = services({ projects: ['salerno-staging'], sources: [source('1', 'salerno-staging')] })
+
+    await deprovisionLogging({ app: 'salerno-staging', product: 'mytype', ...svc, log: () => {} })
+    assert.equal(svc.state.projects.size, 0)
+    assert.deepEqual(svc.state.sources, [])
   })
 })

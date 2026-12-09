@@ -50,8 +50,8 @@ jobs:
   main:
     runs-on: ubuntu-latest
     env:
+      # For the alerts the branch's install sets up on the Sentry project; Logtail's token stays in the logging step
       SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
-      LOGTAIL_AUTH_TOKEN: ${{ secrets.LOGTAIL_AUTH_TOKEN }}
       CONVOX_TOKEN: ${{ secrets.CONVOX_TOKEN }}
       PEM_DEV_EC2_AURORA_BROWSER: ${{ secrets.PEM_DEV_EC2_AURORA_BROWSER }}
       PEM_STAGING_EC2_AURORA_BROWSER: ${{ secrets.PEM_STAGING_EC2_AURORA_BROWSER }}
@@ -82,6 +82,15 @@ jobs:
           INSTALL_SECRETS_PRIVATE_KEY: ${{ secrets.INSTALL_SECRETS_PRIVATE_KEY }}
           OPENED_FILE: ${{ runner.temp }}/env-file-content
         run: node scripts/open-env-file.mjs
+
+      # The Sentry project and the Logtail source the file asks for (`create`), made by the code that makes every
+      # product's (scripts/provision-logging.mjs) before any code of the branch: their values take the place of
+      # `create` in the opened file, and SENTRY_PROJECT names the project whose alerts the branch's install sets up.
+      - name: Create the Sentry project and the Logtail source
+        env:
+          LOGTAIL_AUTH_TOKEN: ${{ secrets.LOGTAIL_AUTH_TOKEN }}
+          OPENED_FILE: ${{ runner.temp }}/env-file-content
+        run: node scripts/provision-logging.mjs mytype
 
       # The branch is cloned into the empty workspace, as it always was.
       - name: Clear the workspace
