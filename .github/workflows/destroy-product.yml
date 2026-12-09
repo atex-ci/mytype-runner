@@ -56,6 +56,7 @@ jobs:
     outputs:
       rack: ${{ steps.plan.outputs.rack }}
       provision: ${{ steps.plan.outputs.provision }}
+      databases: ${{ steps.plan.outputs.databases }}
       role: ${{ steps.plan.outputs.role }}
       region: ${{ steps.plan.outputs.region }}
       logging: ${{ steps.plan.outputs.logging }}
@@ -165,6 +166,7 @@ jobs:
           ENVIRONMENT: ${{ inputs.ENVIRONMENT }}
           CONVOX_RACK: ${{ needs.plan.outputs.rack }}
           PROVISION: ${{ needs.plan.outputs.provision }}
+          DATABASES: ${{ needs.plan.outputs.databases }}
         run: node scripts/deprovision-aws.mjs run
 
   logging:

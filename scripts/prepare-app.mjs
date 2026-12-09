@@ -10,7 +10,7 @@ import { spawnSync } from 'node:child_process'
 import { pathToFileURL } from 'node:url'
 import { decryptEnvelope, maskCommands } from './decrypt-secrets.mjs'
 import { parseEnvFile } from './env-file.mjs'
-import { awsCli, PROVISIONED_VARIABLES, provisionAws, provisionList } from './provision-aws.mjs'
+import { awsCli, databaseList, provisionAws, provisionedVariableNames, provisionList } from './provision-aws.mjs'
 import { LOGGING_VARIABLES, loggingAsked, loggingClients, provisionLogging } from './provision-logging.mjs'
 
 export const ENVIRONMENT_NAME = /^[a-z](?:[a-z0-9-]{0,39}[a-z0-9])$/
@@ -98,6 +98,7 @@ const checkInputs = ({ env, config }) => {
     fail('CONVOX_MANIFEST is required')
   }
   provisionList(config)
+  databaseList(config)
   loggingAsked(config)
 }
 
@@ -139,7 +140,7 @@ export const prepareApp = async ({ env, github, run, runWithInput, aws, logging,
   }
   const variables = parseVariables(text)
   const conflicts = [
-    ...provisionList(config).flatMap((resource) => PROVISIONED_VARIABLES[resource]),
+    ...provisionedVariableNames(config),
     ...(loggingAsked(config) ? LOGGING_VARIABLES : []),
   ].filter((name) => Object.hasOwn(variables, name))
   if (conflicts.length > 0) {

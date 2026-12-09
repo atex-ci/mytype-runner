@@ -3,9 +3,11 @@
 // The other half of provision-aws.mjs, for destroy-product.yml: once the environment's Convox app is gone, what its
 // install created in the rack's AWS account is deleted. Two commands, both code of this repository only:
 //   plan   reads the environment's file on GIT_BRANCH (before the destroy removes it, or from the commit that removed
-//          it, for a rerun) and prints, for $GITHUB_OUTPUT, its rack, its PROVISION and the role of the rack's account
+//          it, for a rerun) and prints, for $GITHUB_OUTPUT, its rack, its PROVISION, its DATABASES and the role of the
+//          rack's account
 //   run    with that role's credentials: the bucket emptied, the stack <environment>-resources deleted (its bucket and
-//          the app's policy); the environment's database and role dropped, then their secret deleted
+//          the app's policy); the environment's other databases (DATABASES), its database and role dropped, then
+//          their secret deleted
 // Only what the install made is deleted: a stack or a secret without the install's tags for this environment is
 // refused. A rerun deletes what is left.
 import { pathToFileURL } from 'node:url'
@@ -14,8 +16,10 @@ import { ENVIRONMENT_NAME, PRODUCT_NAME } from './prepare-app.mjs'
 import { loggingAsked } from './provision-logging.mjs'
 import {
   awsCli,
+  databaseList,
   databaseName,
   installRoleFor,
+  otherDatabaseName,
   provisionList,
   rackOf,
   racksPostgres,
@@ -58,8 +62,11 @@ const deprovisionBucket = (aws, { app, log }) => {
   aws.run(['cloudformation', 'wait', 'stack-delete-complete', '--stack-name', name])
 }
 
-/** The environment's database and role dropped as the provisioner, then the secret of its DATABASE_URL deleted. */
-const deprovisionDatabase = (aws, { app, vpc, log }) => {
+/**
+ * The environment's other databases (`others`, DATABASES), its database and role dropped as the provisioner, then the
+ * secret of its DATABASE_URL deleted.
+ */
+const deprovisionDatabase = (aws, { app, vpc, others, log }) => {
   const cluster = racksPostgres(aws, vpc)
   const id = cluster.DBClusterIdentifier
   const database = databaseName(app)
@@ -81,6 +88,9 @@ const deprovisionDatabase = (aws, { app, vpc, log }) => {
       sql: statement,
     })
   // FORCE: the Data API keeps a connection to the last database it used
+  for (const other of others) {
+    sql(`DROP DATABASE IF EXISTS ${otherDatabaseName(app, other)} WITH (FORCE)`)
+  }
   sql(`DROP DATABASE IF EXISTS ${database} WITH (FORCE)`)
   sql(`DROP ROLE IF EXISTS ${database}`)
   aws.run(['secretsmanager', 'delete-secret', '--secret-id', name, '--force-delete-without-recovery'])
@@ -92,13 +102,14 @@ const deprovisionDatabase = (aws, { app, vpc, log }) => {
  */
 export const deprovisionAws = ({ config, app, aws, log }) => {
   const asked = provisionList(config)
+  const others = databaseList(config)
   if (asked.length === 0) {
     return
   }
   installRoleFor(config)
   const { vpc } = rackOf(aws, config.CONVOX_RACK)
   if (asked.includes('database')) {
-    deprovisionDatabase(aws, { app, vpc, log })
+    deprovisionDatabase(aws, { app, vpc, others, log })
   }
   if (asked.includes('bucket')) {
     deprovisionBucket(aws, { app, log })
@@ -127,7 +138,7 @@ export const environmentFileText = async ({ product, environment, branch }, get)
 }
 
 /**
- * What `plan` prints: the rack, PROVISION and the role, all empty when there is nothing to delete in AWS, and whether
+ * What `plan` prints: the rack, PROVISION, DATABASES and the role, all empty when there is nothing to delete in AWS, and whether
  * the install created the environment's logging (provision-logging.mjs), which the job `logging` deletes.
  */
 export const planLines = (text) => {
@@ -136,6 +147,7 @@ export const planLines = (text) => {
   return [
     `rack=${role ? config.CONVOX_RACK : ''}`,
     `provision=${role ? provisionList(config).join(',') : ''}`,
+    `databases=${role ? databaseList(config).join(',') : ''}`,
     `role=${role?.role ?? ''}`,
     `region=${role?.region ?? ''}`,
     `logging=${loggingAsked(config)}`,
@@ -172,7 +184,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       console.log(planLines(text).join('\n'))
     } else if (process.argv[2] === 'run') {
       deprovisionAws({
-        config: { CONVOX_RACK: env.CONVOX_RACK, PROVISION: env.PROVISION },
+        config: { CONVOX_RACK: env.CONVOX_RACK, PROVISION: env.PROVISION, DATABASES: env.DATABASES },
         app: environment,
         aws: awsCli(),
         log: console.log,
