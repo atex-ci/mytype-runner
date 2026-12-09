@@ -81,8 +81,8 @@ jobs:
           rm convox
           convox version
 
-      # The role of the rack's account, for an environment file with PROVISION; empty without, and the next step is
-      # skipped.
+      # The role of the rack's account, for an environment file with PROVISION or DOMAINS (scripts/provision-aws.mjs
+      # accountRoleFor); empty without, and the next step is skipped.
       - name: AWS role of the rack
         id: aws
         env:
@@ -96,6 +96,13 @@ jobs:
           role-to-assume: ${{ steps.aws.outputs.role }}
           aws-region: ${{ steps.aws.outputs.region }}
           role-session-name: install-${{ github.run_id }}
+
+      # Before anything is created: a certificate validated by DNS must cover each custom domain (DOMAINS), read from
+      # ACM with the role above; a rack whose account has none is not checked, with a warning.
+      - name: Certificates of the custom domains
+        env:
+          ENV_FILE_CONTENT: ${{ inputs.ENV_FILE_CONTENT }}
+        run: node scripts/check-certs.mjs
 
       # Checks the inputs, asks GitHub (with the credential of this job) about the branch and the files it needs,
       # opens the envelope, masks every value, then creates the app, provisions it (its logging too, for LOGGING=true:
