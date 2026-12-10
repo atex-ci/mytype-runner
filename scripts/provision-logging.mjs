@@ -29,7 +29,7 @@ import { parseEnvFile } from './env-file.mjs'
 export const SENTRY_API = 'https://sentry.io/api/0'
 export const SENTRY_ORG = 'atex-global-media-vc'
 // The team of a product's projects; MyType's team for a product not listed
-export const SENTRY_TEAMS = { contributor: 'contributor-portal' }
+export const SENTRY_TEAMS = { contributor: 'contributor-portal', insights: 'insights' }
 export const SENTRY_TEAM = 'atex-global-media'
 export const MYTYPE = 'mytype'
 // The names of the products whose environments are named after them (`<product>-…`): no MyType environment is

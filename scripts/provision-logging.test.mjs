@@ -119,12 +119,26 @@ describe('provisionLogging', () => {
     )
   })
 
-  it("creates the portal's project in the contributor-portal team, another product's in MyType's", async () => {
+  it("creates the portal's project in the contributor-portal team, a product not listed in MyType's", async () => {
     const svc = services()
 
     await provision(svc).result
     assert.deepEqual(svc.state.teams, ['contributor-portal'])
-    assert.equal(sentryTeamOf('insights'), 'atex-global-media')
+    assert.equal(sentryTeamOf('kayak'), 'atex-global-media')
+  })
+
+  it("creates Insights' project in the insights team", async () => {
+    const svc = services()
+
+    await provisionLogging({
+      config: { LOGGING: 'true', ENV_TYPE: 'staging' },
+      app: 'insights-demo-staging',
+      product: 'insights',
+      ...svc,
+      log: () => {},
+    })
+    assert.deepEqual(svc.state.teams, ['insights'])
+    assert.ok(svc.state.projects.has('insights-demo-staging'))
   })
 
   it("refuses an environment whose name does not start with the product's, before anything is created", async () => {
