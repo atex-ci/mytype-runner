@@ -5,13 +5,12 @@
 // install-product.yml assumed. It runs before the app is created: the first deploy of a domain that no such
 // certificate covers makes a Convox v2 rack ask ACM for one validated by email, which nobody answers.
 // The pipelines' Convox token cannot list a rack's certificates (`convox certs` is a rack's command), so ACM is read
-// instead. A rack whose account has not deployed the role (cloudformation/install-role.yaml: the step that assumes it
-// goes on without credentials for an environment with nothing to provision) is not checked: a warning.
+// instead. A rack whose account has no role in INSTALL_ROLES (scripts/provision-aws.mjs) is not checked: a warning.
 //
 //   ENV_FILE_CONTENT=<base64> node scripts/check-certs.mjs
 import { pathToFileURL } from 'node:url'
 import { parseEnvFile } from './env-file.mjs'
-import { awsCli } from './provision-aws.mjs'
+import { accountRoleFor, awsCli } from './provision-aws.mjs'
 
 /** The hosts of DOMAINS, in its order. */
 export const domainHosts = ({ DOMAINS: domains = '' }) =>
@@ -47,8 +46,8 @@ export const checkCerts = (config, aws) => {
   if (hosts.length === 0) {
     return undefined
   }
-  if (!aws.tryJson(['sts', 'get-caller-identity'])) {
-    return `The certificates of ${config.CONVOX_RACK} are not checked: its account has not deployed cloudformation/install-role.yaml, so the install holds no credentials there. Before the first deploy, ACM must hold a certificate validated by DNS for ${hosts.join(', ')}`
+  if (!accountRoleFor(config)) {
+    return `The certificates of ${config.CONVOX_RACK} are not checked: INSTALL_ROLES of scripts/provision-aws.mjs has no role for its account. Before the first deploy, ACM must hold a certificate validated by DNS for ${hosts.join(', ')}`
   }
   const missing = uncoveredHosts(hosts, dnsCertificates(aws))
   if (missing.length > 0) {

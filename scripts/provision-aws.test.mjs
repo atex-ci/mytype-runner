@@ -1,19 +1,16 @@
 // node --test scripts/provision-aws.test.mjs
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
-import { account, CLUSTER_ARN, PROVISIONER_ARN, system } from './aws-test-helpers.mjs'
+import { account, CLUSTER_ARN, PROVISIONER_ARN } from './aws-test-helpers.mjs'
 import {
   bucketName,
   databaseList,
   databaseName,
   databaseVariable,
-  ensureRacksPostgres,
   installRoleFor,
   provisionAws,
   provisionList,
   provisionMail,
-  postgresStackName,
-  rackOf,
   rackStack,
   uploadOrigin,
 } from './provision-aws.mjs'
@@ -67,29 +64,19 @@ describe('databaseList', () => {
 })
 
 describe('installRoleFor', () => {
-  it("is the role of the account of the rack's stack, as Convox lists it, on any rack", () => {
-    const asked = []
-    const systemOf = (rack) => {
-      asked.push(rack)
-      return system('103826127765')
-    }
-    assert.deepEqual(installRoleFor({ ...config, CONVOX_RACK: 'atex-cloud/staging3' }, systemOf), {
-      role: 'arn:aws:iam::103826127765:role/mytype-runner-install',
+  it("is the role of the rack's account when there is something to provision", () => {
+    assert.deepEqual(installRoleFor(config), {
+      role: 'arn:aws:iam::614675827434:role/mytype-runner-install',
       region: 'eu-west-1',
-      account: '103826127765',
     })
-    assert.deepEqual(asked, ['atex-cloud/staging3'])
   })
 
-  it('is nothing without PROVISION, and Convox is not asked', () => {
-    assert.equal(
-      installRoleFor({ CONVOX_RACK: 'atex-cloud/newsbeat-prod' }, () => assert.fail('Convox was asked')),
-      undefined
-    )
+  it('is nothing without PROVISION, on any rack', () => {
+    assert.equal(installRoleFor({ CONVOX_RACK: 'atex-cloud/newsbeat-prod' }), undefined)
   })
 
-  it('refuses a rack whose stack Convox does not list', () => {
-    assert.throws(() => installRoleFor(config, () => ({ outputs: {} })), /its AWS account is unknown/)
+  it('refuses a rack whose account has no role', () => {
+    assert.throws(() => installRoleFor({ ...config, CONVOX_RACK: 'atex-cloud/staging3' }), /no role for it/)
   })
 })
 
@@ -144,7 +131,7 @@ describe('provisionMail', () => {
     const { aws } = account({ secrets: { 'racks-mail/ethereal': JSON.stringify({ ...RELAY, password: '' }) } })
     const log = () => {}
 
-    assert.throws(() => provisionMail(aws, { config: { CONVOX_RACK: 'atex-cloud/staging3' }, log }), /racks-mail\/default of the mail relay of atex-cloud\/staging3 does not exist/)
+    assert.throws(() => provisionMail(aws, { config: { CONVOX_RACK: 'atex-cloud/staging3' }, log }), /has no relay/)
     assert.throws(() => provisionMail(aws, { config, log }), /has no password/)
     assert.throws(() => provisionMail(account().aws, { config, log }), /does not exist/)
   })
@@ -255,147 +242,5 @@ describe('provisionAws', () => {
     assert.throws(() => provision(aws, { PROVISION: 'database' }), /exists on dev-racks-postgres without the secret/)
     assert.ok(!state.calls.some(([call]) => call === 'secretsmanager create-secret'))
     assert.ok(!state.statements.some(({ sql }) => sql.startsWith('CREATE')))
-  })
-})
-
-// A rack of a VPC with no racks' Postgres yet
-const NEW_RACK = {
-  'new-rack': {
-    StackId: 'arn:aws:cloudformation:eu-south-1:103826127765:stack/new-rack/1',
-    Outputs: [
-      { OutputKey: 'RouterHost', OutputValue: 'new-Route-1.eu-south-1.convox.site' },
-      { OutputKey: 'Vpc', OutputValue: 'vpc-new' },
-      { OutputKey: 'Vpccidr', OutputValue: '10.149.0.0/16' },
-      { OutputKey: 'Subnets', OutputValue: 'subnet-a,subnet-b' },
-    ],
-  },
-}
-
-describe('rackOf', () => {
-  it("reads the region of the rack's stack, and its private subnets, the public ones on a rack without", () => {
-    const { aws } = account({ stacks: NEW_RACK })
-    assert.deepEqual(rackOf(aws, 'atex-development/atex-dev'), {
-      routerHost: 'atex-Route-1VIM60JZT7VDC-2038118370.eu-west-1.convox.site',
-      vpc: 'vpc-dev',
-      region: 'eu-west-1',
-      subnets: ['subnet-private0', 'subnet-private1'],
-      cidr: '10.85.0.0/16',
-    })
-    assert.equal(rackOf(aws, 'atex-cloud/new-rack').region, 'eu-south-1')
-    assert.deepEqual(rackOf(aws, 'atex-cloud/new-rack').subnets, ['subnet-a', 'subnet-b'])
-  })
-})
-
-describe('ensureRacksPostgres', () => {
-  const log = () => {}
-
-  it('uses the Postgres the VPC has, creating nothing', () => {
-    const { state, aws } = account()
-    const cluster = ensureRacksPostgres(aws, rackOf(aws, 'atex-development/atex-dev'), log)
-    assert.equal(cluster.DBClusterIdentifier, 'dev-racks-postgres')
-    assert.ok(!state.calls.some(([call]) => call === 'cloudformation deploy'))
-  })
-
-  it('creates, in a VPC without one, the stack racks-postgres-<vpc> and its provisioner as the master', () => {
-    const { state, aws } = account({ stacks: NEW_RACK })
-    const logs = []
-
-    const cluster = ensureRacksPostgres(aws, rackOf(aws, 'atex-cloud/new-rack'), (line) => logs.push(line))
-
-    assert.equal(postgresStackName('vpc-new'), 'racks-postgres-vpc-new')
-    assert.equal(cluster.DBClusterIdentifier, 'racks-postgres-vpc-new')
-    assert.ok(state.calls.some(([call]) => call === 'cloudformation deploy'))
-    const secret = JSON.parse(state.secrets['racks-postgres/racks-postgres-vpc-new/provisioner'])
-    assert.equal(secret.username, 'provisioner')
-    assert.equal(secret.host, 'racks-postgres-vpc-new.cluster-abc.eu-west-1.rds.amazonaws.com')
-    assert.deepEqual(state.secretTags['racks-postgres/racks-postgres-vpc-new/provisioner'], [
-      { Key: 'ManagedBy', Value: 'mytype-runner' },
-    ])
-    assert.ok(logs.includes(`::add-mask::${secret.password}`))
-    const asMaster = state.statements.filter(({ secretArn }) => secretArn.includes('rds!cluster-racks-postgres-vpc-new'))
-    assert.deepEqual(
-      asMaster.map(({ sql }) => sql.replace(secret.password, '<password>')),
-      [
-        "SELECT count(*) FROM pg_roles WHERE rolname = 'provisioner'",
-        "CREATE ROLE provisioner LOGIN CREATEDB CREATEROLE PASSWORD '<password>'",
-        "ALTER ROLE provisioner SET createrole_self_grant = 'set, inherit'",
-      ]
-    )
-  })
-
-  it("passes the rack's private subnets and CIDR to the stack, tagged as the install's", () => {
-    const { aws } = account()
-    const runs = []
-    const run = aws.run
-    aws.run = (args) => {
-      runs.push(args)
-      run(args)
-    }
-
-    ensureRacksPostgres(aws, { vpc: 'vpc-empty', subnets: ['subnet-1', 'subnet-2'], cidr: '10.1.0.0/16' }, log)
-
-    const deploy = runs.find((args) => args[1] === 'deploy')
-    assert.deepEqual(deploy.slice(deploy.indexOf('--parameter-overrides') + 1), [
-      'ClusterName=racks-postgres-vpc-empty',
-      'VpcId=vpc-empty',
-      'SubnetIds=subnet-1,subnet-2',
-      'AllowedCidr=10.1.0.0/16',
-      '--tags',
-      'ManagedBy=mytype-runner',
-    ])
-    assert.match(deploy[deploy.indexOf('--template-file') + 1], /cloudformation\/racks-postgres\.yaml$/)
-  })
-
-  it('waits for the stack another install is creating, deploying nothing', () => {
-    const { state, aws } = account({
-      stacks: { 'racks-postgres-vpc-busy': { StackStatus: 'CREATE_IN_PROGRESS', Outputs: [] } },
-      clusters: [],
-    })
-    // The cluster appears once the stack is created
-    const run = aws.run
-    aws.run = (args) => {
-      run(args)
-      if (args[1] === 'wait') {
-        state.clusters.push({
-          DBClusterIdentifier: 'racks-postgres-vpc-busy',
-          DBClusterArn: 'arn:aws:rds:eu-west-1:614675827434:cluster:racks-postgres-vpc-busy',
-          DBSubnetGroup: 'group-busy',
-          Endpoint: 'busy',
-          Port: 5432,
-          MasterUserSecret: { SecretArn: 'arn:rds!cluster-busy' },
-          TagList: [{ Key: 'atex:racks-postgres', Value: 'true' }],
-        })
-      }
-    }
-
-    const cluster = ensureRacksPostgres(aws, { vpc: 'vpc-busy', subnets: ['a', 'b'], cidr: '10.0.0.0/16' }, log)
-
-    assert.equal(cluster.DBClusterIdentifier, 'racks-postgres-vpc-busy')
-    assert.ok(state.calls.some(([call]) => call === 'cloudformation wait'))
-    assert.ok(!state.calls.some(([call]) => call === 'cloudformation deploy'))
-  })
-
-  it('refuses two Postgres in the VPC, a VPC it cannot place one in, and a provisioner without its secret', () => {
-    assert.throws(
-      () => ensureRacksPostgres(account({ clusters: [] }).aws, { vpc: 'vpc-x', subnets: ['a'], cidr: '10.0.0.0/16' }, log),
-      /names 1 subnets/
-    )
-    const twice = account()
-    twice.state.clusters.push({ ...twice.state.clusters[0], DBClusterIdentifier: 'again' })
-    assert.throws(() => ensureRacksPostgres(twice.aws, { vpc: 'vpc-dev', subnets: [], cidr: '' }, log), /2 Aurora clusters/)
-    const taken = account({ roles: ['provisioner'] })
-    assert.throws(
-      () => ensureRacksPostgres(taken.aws, { vpc: 'vpc-new', subnets: ['a', 'b'], cidr: '10.0.0.0/16' }, log),
-      /The role provisioner exists on racks-postgres-vpc-new without the secret/
-    )
-  })
-
-  it('creates the database of an environment on a rack whose VPC had no Postgres, in one install', () => {
-    const { state, aws } = account({ stacks: NEW_RACK })
-
-    const { variables } = provision(aws, { PROVISION: 'database', CONVOX_RACK: 'atex-cloud/new-rack' })
-
-    assert.match(variables.DATABASE_URL, /@racks-postgres-vpc-new\.cluster-abc/)
-    assert.ok(state.databases.includes('contributor_demo_dev'))
   })
 })

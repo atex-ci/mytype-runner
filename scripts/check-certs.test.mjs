@@ -2,7 +2,6 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import { checkCerts, dnsCertificates, domainHosts, uncoveredHosts } from './check-certs.mjs'
-import { system } from './aws-test-helpers.mjs'
 import { accountRoleFor } from './provision-aws.mjs'
 
 const config = {
@@ -20,17 +19,11 @@ const certificate = (arn, names, method = 'DNS') => ({
   DomainValidationOptions: names.map((DomainName) => ({ DomainName, ValidationMethod: method })),
 })
 
-/** ACM of an account holding these issued certificates, recording the calls; credentials of the install's role. */
-const acm = (...certificates) => withCredentials(true, ...certificates)
-
-const withCredentials = (credentials, ...certificates) => {
+/** ACM of an account holding these issued certificates, recording the calls. */
+const acm = (...certificates) => {
   const calls = []
   return {
     calls,
-    tryJson: (args) => {
-      calls.push(args.join(' '))
-      return credentials ? { Account: '614675827434' } : undefined
-    },
     json: (args) => {
       calls.push(args.join(' '))
       if (args[1] === 'list-certificates') {
@@ -93,34 +86,28 @@ describe('checkCerts', () => {
     assert.deepEqual(aws.calls, [])
   })
 
-  it('warns, reading no certificate, when the account has not deployed the role', () => {
-    const aws = withCredentials(false)
+  it("warns, reading nothing, on a rack whose account has no role", () => {
+    const aws = acm()
     const warning = checkCerts({ ...config, CONVOX_RACK: 'atex-cloud/newsbeat-prod' }, aws)
     assert.match(warning, /certificates of atex-cloud\/newsbeat-prod are not checked/)
-    assert.deepEqual(aws.calls, ['sts get-caller-identity'])
+    assert.deepEqual(aws.calls, [])
   })
 })
 
 describe('accountRoleFor', () => {
-  const systemOf = () => system()
-
-  it("is the role of the rack's account, not required, for custom domains without PROVISION", () => {
-    assert.deepEqual(accountRoleFor(config, systemOf), {
+  it("is the rack's role for custom domains without PROVISION, nothing on a rack without one", () => {
+    assert.deepEqual(accountRoleFor(config), {
       role: 'arn:aws:iam::614675827434:role/mytype-runner-install',
       region: 'eu-west-1',
-      account: '614675827434',
-      required: false,
     })
+    assert.equal(accountRoleFor({ ...config, CONVOX_RACK: 'atex-cloud/newsbeat-prod' }), undefined)
+    assert.equal(accountRoleFor({ ...config, DOMAINS: '' }), undefined)
   })
 
-  it('is required when there is something to provision', () => {
-    assert.equal(accountRoleFor({ ...config, PROVISION: 'database' }, systemOf).required, true)
-  })
-
-  it('asks Convox nothing without DOMAINS or PROVISION', () => {
-    assert.equal(
-      accountRoleFor({ ...config, DOMAINS: '' }, () => assert.fail('Convox was asked')),
-      undefined
+  it('still refuses a rack without a role when there is something to provision', () => {
+    assert.throws(
+      () => accountRoleFor({ ...config, CONVOX_RACK: 'atex-cloud/staging3', PROVISION: 'database' }),
+      /no role for it/
     )
   })
 })
