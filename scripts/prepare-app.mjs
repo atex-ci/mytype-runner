@@ -11,7 +11,6 @@ import { pathToFileURL } from 'node:url'
 import { decryptEnvelope, maskCommands } from './decrypt-secrets.mjs'
 import { parseEnvFile } from './env-file.mjs'
 import { awsCli, databaseList, provisionAws, provisionedVariableNames, provisionList } from './provision-aws.mjs'
-import { CONVOX_LOGIN } from './rack-account.mjs'
 import { LOGGING_VARIABLES, loggingAsked, loggingClients, provisionLogging } from './provision-logging.mjs'
 
 export const ENVIRONMENT_NAME = /^[a-z](?:[a-z0-9-]{0,39}[a-z0-9])$/
@@ -21,7 +20,8 @@ const VARIABLE_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/
 const ENV_TYPES = ['dev', 'staging', 'production']
 const REPOSITORY = 'atex-products/mytype'
 
-export { CONVOX_LOGIN }
+export const CONVOX_LOGIN =
+  'test -n "$CONVOX_TOKEN" || { echo "CONVOX_TOKEN is required" >&2; exit 1; }; convox login console.convox.com --token "$CONVOX_TOKEN"'
 
 const fail = (message) => {
   throw new Error(message)

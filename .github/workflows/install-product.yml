@@ -82,20 +82,15 @@ jobs:
           convox version
 
       # The role of the rack's account, for an environment file with PROVISION or DOMAINS (scripts/provision-aws.mjs
-      # accountRoleFor): mytype-runner-install of the account of the rack's stack, which Convox lists
-      # (scripts/rack-account.mjs); empty without, and the next step is skipped.
+      # accountRoleFor); empty without, and the next step is skipped.
       - name: AWS role of the rack
         id: aws
         env:
           ENV_FILE_CONTENT: ${{ inputs.ENV_FILE_CONTENT }}
-          CONVOX_TOKEN: ${{ secrets.CONVOX_TOKEN }}
         run: node scripts/provision-aws.mjs role >> "$GITHUB_OUTPUT"
 
-      # Required only with something to provision: for custom domains alone, an account that has not deployed the role
-      # leaves the certificates unchecked (the next step warns)
       - name: AWS credentials
         if: steps.aws.outputs.role != ''
-        continue-on-error: ${{ steps.aws.outputs.required != 'true' }}
         uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
         with:
           role-to-assume: ${{ steps.aws.outputs.role }}
@@ -103,7 +98,7 @@ jobs:
           role-session-name: install-${{ github.run_id }}
 
       # Before anything is created: a certificate validated by DNS must cover each custom domain (DOMAINS), read from
-      # ACM with the role above; a rack whose account has not deployed it is not checked, with a warning.
+      # ACM with the role above; a rack whose account has none is not checked, with a warning.
       - name: Certificates of the custom domains
         env:
           ENV_FILE_CONTENT: ${{ inputs.ENV_FILE_CONTENT }}

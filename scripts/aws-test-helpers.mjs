@@ -4,21 +4,11 @@ import assert from 'node:assert/strict'
 export const CLUSTER_ARN = 'arn:aws:rds:eu-west-1:614675827434:cluster:dev-racks-postgres'
 export const PROVISIONER_ARN = 'arn:aws:secretsmanager:eu-west-1:614675827434:secret:racks-postgres/dev-racks-postgres/provisioner-x'
 
-/** What Convox lists about a rack of the account 614675827434, as convoxSystem answers it. */
-export const system = (account = '614675827434', region = 'eu-west-1') => ({
-  name: 'atex-dev',
-  region,
-  outputs: {
-    StackId: `arn:aws:cloudformation:${region}:${account}:stack/atex-dev/00bb2850-d76f-11ec-a9ba-0643f7f0a661`,
-    AwsRegion: region,
-  },
-})
-
 /**
  * An AWS account with the rack's stack, the racks' Postgres of its VPC (and one of another VPC, and one untagged),
  * the provisioner's secret and whatever the install creates: the secrets, the roles and databases, the stacks.
  */
-export const account = ({ secrets = {}, secretTags = {}, roles = [], databases = [], stacks: extraStacks = {}, objects = [], uploads = [], clusters } = {}) => {
+export const account = ({ secrets = {}, secretTags = {}, roles = [], databases = [], stacks: extraStacks = {}, objects = [], uploads = [] } = {}) => {
   const state = {
     secrets: { ...secrets },
     secretTags: { ...secretTags },
@@ -35,24 +25,13 @@ export const account = ({ secrets = {}, secretTags = {}, roles = [], databases =
     DBSubnetGroup: vpcGroup,
     Endpoint: `${id}.cluster-abc.eu-west-1.rds.amazonaws.com`,
     Port: 5432,
-    MasterUserSecret: { SecretArn: `arn:aws:secretsmanager:eu-west-1:614675827434:secret:rds!cluster-${id}` },
     TagList: tagged ? [{ Key: 'atex:racks-postgres', Value: 'true' }] : [],
   })
-  // The subnet group of a cluster names its VPC: group-<vpc without vpc->
-  state.clusters = clusters ?? [
-    cluster('dev-racks-postgres', 'group-dev', true),
-    cluster('other-racks-postgres', 'group-other', true),
-    cluster('untagged', 'group-dev', false),
-  ]
   const stacks = {
     'atex-dev': {
-      StackId: 'arn:aws:cloudformation:eu-west-1:614675827434:stack/atex-dev/00bb2850-d76f-11ec-a9ba-0643f7f0a661',
       Outputs: [
         { OutputKey: 'RouterHost', OutputValue: 'atex-Route-1VIM60JZT7VDC-2038118370.eu-west-1.convox.site' },
         { OutputKey: 'Vpc', OutputValue: 'vpc-dev' },
-        { OutputKey: 'Vpccidr', OutputValue: '10.85.0.0/16' },
-        { OutputKey: 'Subnets', OutputValue: 'subnet-public0,subnet-public1' },
-        { OutputKey: 'SubnetsPrivate', OutputValue: 'subnet-private0,subnet-private1' },
       ],
     },
     ...extraStacks,
@@ -83,12 +62,6 @@ export const account = ({ secrets = {}, secretTags = {}, roles = [], databases =
         state.uploads = state.uploads.filter(({ UploadId }) => UploadId !== option('--upload-id'))
         return {}
       case 'cloudformation deploy': {
-        if (option('--stack-name').startsWith('racks-postgres-')) {
-          const vpc = args.find((arg) => arg.startsWith('VpcId=')).split('=')[1]
-          state.clusters.push(cluster(option('--stack-name'), `group-${vpc.replace(/^vpc-/, '')}`, true))
-          stacks[option('--stack-name')] = { StackStatus: 'CREATE_COMPLETE', Outputs: [] }
-          return {}
-        }
         const parameters = Object.fromEntries(
           args.filter((arg) => /^(BucketName|Environment)=/.test(arg)).map((arg) => arg.split('='))
         )
@@ -106,12 +79,18 @@ export const account = ({ secrets = {}, secretTags = {}, roles = [], databases =
         return {}
       }
       case 'rds describe-db-clusters':
-        return { DBClusters: state.clusters }
+        return {
+          DBClusters: [
+            cluster('dev-racks-postgres', 'group-dev', true),
+            cluster('other-racks-postgres', 'group-other', true),
+            cluster('untagged', 'group-dev', false),
+          ],
+        }
       case 'rds describe-db-subnet-groups':
-        return { DBSubnetGroups: [{ VpcId: option('--db-subnet-group-name').replace(/^group-/, 'vpc-') }] }
+        return { DBSubnetGroups: [{ VpcId: option('--db-subnet-group-name') === 'group-dev' ? 'vpc-dev' : 'vpc-other' }] }
       case 'secretsmanager describe-secret': {
         const id = option('--secret-id')
-        if (id === 'racks-postgres/dev-racks-postgres/provisioner') {
+        if (id.endsWith('/provisioner')) {
           return { ARN: PROVISIONER_ARN }
         }
         return state.secrets[id] ? { ARN: `arn:${id}`, Tags: state.secretTags[id] ?? [] } : undefined

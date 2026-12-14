@@ -1,7 +1,7 @@
 // node --test scripts/deprovision-aws.test.mjs
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
-import { account, system } from './aws-test-helpers.mjs'
+import { account } from './aws-test-helpers.mjs'
 import { deprovisionAws, environmentFileText, planLines } from './deprovision-aws.mjs'
 import { provisionAws } from './provision-aws.mjs'
 
@@ -134,7 +134,7 @@ describe('environmentFileText', () => {
 
 describe('planLines', () => {
   it("gives the rack, PROVISION and the role of the rack's account", () => {
-    assert.deepEqual(planLines(ENV_FILE, () => system()), [
+    assert.deepEqual(planLines(ENV_FILE), [
       'rack=atex-development/atex-dev',
       'provision=database,bucket',
       'databases=',
@@ -145,11 +145,11 @@ describe('planLines', () => {
   })
 
   it('gives DATABASES, the other databases the deprovision drops', () => {
-    assert.ok(planLines(`${ENV_FILE}DATABASES=analysis\n`, () => system()).includes('databases=analysis'))
+    assert.ok(planLines(`${ENV_FILE}DATABASES=analysis\n`).includes('databases=analysis'))
   })
 
   it('says whether the install created the logging, on any rack: the logging job deletes it', () => {
-    assert.deepEqual(planLines('CONVOX_RACK=atex-cloud/lac-prod\nLOGGING=true\n', () => system()), [
+    assert.deepEqual(planLines('CONVOX_RACK=atex-cloud/lac-prod\nLOGGING=true\n'), [
       'rack=',
       'provision=',
       'databases=',
@@ -161,7 +161,7 @@ describe('planLines', () => {
 
   it('is empty without a file or without PROVISION: the deprovision job is skipped', () => {
     for (const text of [undefined, 'CONVOX_RACK=atex-cloud/lac-prod\n']) {
-      assert.deepEqual(planLines(text, () => system()), ['rack=', 'provision=', 'databases=', 'role=', 'region=', 'logging=false'])
+      assert.deepEqual(planLines(text), ['rack=', 'provision=', 'databases=', 'role=', 'region=', 'logging=false'])
     }
   })
 })
