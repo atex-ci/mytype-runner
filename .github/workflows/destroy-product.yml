@@ -14,7 +14,7 @@ name: destroy-product
 # harm, once the app is gone. A destroy waits behind an install of the environment, not behind a deploy.
 #
 # No secret of the install is needed, and none is here: CONVOX_TOKEN and GH_PASSWORD, which every pipeline has, are
-# all it takes to delete the app.
+# all it takes to delete the app (and, in `plan`, to find the account of the rack).
 #
 # What the install created in the rack's AWS account for PROVISION (scripts/provision-aws.mjs: the database, the
 # bucket) is deleted by two jobs around `destroy` that run code of THIS repository only (scripts/deprovision-aws.mjs):
@@ -65,9 +65,23 @@ jobs:
         with:
           persist-credentials: false
 
+      # As install-product.yml: a fixed release, checked against its sha256. The plan asks Convox the account of the
+      # rack (scripts/rack-account.mjs), to name the role of `deprovision`.
+      - name: Convox CLI
+        env:
+          CONVOX_VERSION: 3.26.0
+          CONVOX_SHA256: 48b4dd0e04da08c2e51881452ab0149e7147c7735d79ce1f161e0e14d6eb4ccc
+        run: |
+          curl -fsSL --retry 5 --retry-delay 5 -o convox "https://github.com/convox/convox/releases/download/$CONVOX_VERSION/convox-linux"
+          echo "$CONVOX_SHA256  convox" | sha256sum -c -
+          sudo install -m 755 convox /usr/local/bin/convox
+          rm convox
+          convox version
+
       - name: What the install created
         id: plan
         env:
+          CONVOX_TOKEN: ${{ secrets.CONVOX_TOKEN }}
           GH_OWNER: ${{ github.repository_owner }}
           GH_PASSWORD: ${{ secrets.GH_PASSWORD }}
           GIT_BRANCH: ${{ inputs.GIT_BRANCH }}
