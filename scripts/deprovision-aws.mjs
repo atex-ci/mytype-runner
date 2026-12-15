@@ -4,15 +4,16 @@
 // install created in the rack's AWS account is deleted. Two commands, both code of this repository only:
 //   plan   reads the environment's file on GIT_BRANCH (before the destroy removes it, or from the commit that removed
 //          it, for a rerun) and prints, for $GITHUB_OUTPUT, its rack, its PROVISION, its DATABASES and the role of the
-//          rack's account
+//          rack's account (whose account Convox lists, scripts/rack-account.mjs: CONVOX_TOKEN)
 //   run    with that role's credentials: the bucket emptied, the stack <environment>-resources deleted (its bucket and
 //          the app's policy); the environment's other databases (DATABASES), its database and role dropped, then
-//          their secret deleted
+//          their secret scheduled for deletion, restorable for SECRET_RECOVERY_DAYS
 // Only what the install made is deleted: a stack or a secret without the install's tags for this environment is
 // refused. A rerun deletes what is left.
 import { pathToFileURL } from 'node:url'
 import { parseEnvFile } from './env-file.mjs'
 import { ENVIRONMENT_NAME, PRODUCT_NAME } from './prepare-app.mjs'
+import { convoxSystem } from './rack-account.mjs'
 import { loggingAsked } from './provision-logging.mjs'
 import {
   awsCli,
@@ -62,9 +63,13 @@ const deprovisionBucket = (aws, { app, log }) => {
   aws.run(['cloudformation', 'wait', 'stack-delete-complete', '--stack-name', name])
 }
 
+// The days a destroyed environment's secret can be restored in, as MyType's destroy keeps its secrets; an install of
+// the same environment within them restores it (provision-aws.mjs)
+export const SECRET_RECOVERY_DAYS = 7
+
 /**
  * The environment's other databases (`others`, DATABASES), its database and role dropped as the provisioner, then the
- * secret of its DATABASE_URL deleted.
+ * secret of its DATABASE_URL scheduled for deletion, recoverable for SECRET_RECOVERY_DAYS.
  */
 const deprovisionDatabase = (aws, { app, vpc, others, log }) => {
   const cluster = racksPostgres(aws, vpc)
@@ -78,6 +83,10 @@ const deprovisionDatabase = (aws, { app, vpc, others, log }) => {
   }
   if (!madeFor(secret.Tags, app)) {
     fail(`The secret ${name} was not made by the install of ${app}: nothing is dropped`)
+  }
+  if (secret.DeletedDate) {
+    log(`The secret ${name} is scheduled for deletion: its database was dropped already`)
+    return
   }
   const provisioner = aws.json(['secretsmanager', 'describe-secret', '--secret-id', `racks-postgres/${id}/provisioner`])
   const sql = (statement) =>
@@ -93,7 +102,8 @@ const deprovisionDatabase = (aws, { app, vpc, others, log }) => {
   }
   sql(`DROP DATABASE IF EXISTS ${database} WITH (FORCE)`)
   sql(`DROP ROLE IF EXISTS ${database}`)
-  aws.run(['secretsmanager', 'delete-secret', '--secret-id', name, '--force-delete-without-recovery'])
+  const window = String(SECRET_RECOVERY_DAYS)
+  aws.run(['secretsmanager', 'delete-secret', '--secret-id', name, '--recovery-window-in-days', window])
 }
 
 /**
@@ -106,7 +116,6 @@ export const deprovisionAws = ({ config, app, aws, log }) => {
   if (asked.length === 0) {
     return
   }
-  installRoleFor(config)
   const { vpc } = rackOf(aws, config.CONVOX_RACK)
   if (asked.includes('database')) {
     deprovisionDatabase(aws, { app, vpc, others, log })
@@ -141,9 +150,9 @@ export const environmentFileText = async ({ product, environment, branch }, get)
  * What `plan` prints: the rack, PROVISION, DATABASES and the role, all empty when there is nothing to delete in AWS, and whether
  * the install created the environment's logging (provision-logging.mjs), which the job `logging` deletes.
  */
-export const planLines = (text) => {
+export const planLines = (text, systemOf) => {
   const config = parseEnvFile(text ?? '')
-  const role = installRoleFor(config)
+  const role = installRoleFor(config, systemOf)
   return [
     `rack=${role ? config.CONVOX_RACK : ''}`,
     `provision=${role ? provisionList(config).join(',') : ''}`,
@@ -181,7 +190,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const { product, environment } = checkNames(env)
     if (process.argv[2] === 'plan') {
       const text = await environmentFileText({ product, environment, branch: env.GIT_BRANCH ?? '' }, githubGet(env))
-      console.log(planLines(text).join('\n'))
+      console.log(planLines(text, (rack) => convoxSystem(rack)).join('\n'))
     } else if (process.argv[2] === 'run') {
       deprovisionAws({
         config: { CONVOX_RACK: env.CONVOX_RACK, PROVISION: env.PROVISION, DATABASES: env.DATABASES },

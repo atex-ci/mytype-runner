@@ -4,10 +4,16 @@ AWSTemplateFormatVersion: '2010-09-09'
 # cloudformation/environment-resources.yaml (its bucket and its managed policy), and the environment's database and
 # role on the Postgres the racks of the account share, through the RDS Data API as its `provisioner` role
 # (atex-contributor scripts/racks-postgres-provisioner.sh), and the mail relay of the dev environments it reads from
-# racks-mail/*; and the `deprovision` job of destroy-product.yml, to delete
+# racks-mail/*; the racks' Postgres of a VPC that has none, created by the first install that needs it: the stack
+# racks-postgres-<vpc> of cloudformation/racks-postgres.yaml, then its `provisioner` role, made as the master whose
+# secret RDS keeps; and the `deprovision` job of destroy-product.yml, to delete
 # them once the app is gone (scripts/deprovision-aws.mjs); and to read the certificates of an environment's custom
 # domains before its install (scripts/check-certs.mjs). Deployed by hand once per account, stack
-# mytype-runner-install; its ARN goes into INSTALL_ROLES of scripts/provision-aws.mjs.
+# mytype-runner-install: the install finds it by its name in the account of the rack's stack, which Convox lists
+# (scripts/rack-account.mjs), so a rack of an account that has it needs nothing else.
+#
+#   aws cloudformation deploy --stack-name mytype-runner-install --template-file cloudformation/install-role.yaml \
+#     --capabilities CAPABILITY_NAMED_IAM [--parameter-overrides CreateOidcProvider=false]
 #
 # Only a job of atex-ci/mytype-runner that runs in its GitHub environment `install` can assume it: a job's OIDC token
 # says the environment in its subject, and the job of install-product.yml that declares it runs only this
@@ -24,8 +30,8 @@ Parameters:
     Default: install
   RackPrefixes:
     Type: CommaDelimitedList
-    Description: The racks of this account whose environments get a bucket, <rack>-<environment>-files
-    Default: atex-dev
+    Description: The racks of this account whose environments get a bucket, <rack>-<environment>-files; * for every rack
+    Default: '*'
   CreateOidcProvider:
     Type: String
     Description: false when the account has the provider of token.actions.githubusercontent.com already
@@ -83,6 +89,97 @@ Resources:
                 Resource:
                   - !Sub 'arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/*-resources/*'
                   - !Sub 'arn:${AWS::Partition}:cloudformation:${AWS::Region}:aws:transform/*'
+              # The racks' Postgres stack is created and brought up to date, never deleted: it outlives every
+              # environment, and its cluster holds the databases of all of them
+              - Effect: Allow
+                Action:
+                  - cloudformation:CreateChangeSet
+                  - cloudformation:DescribeChangeSet
+                  - cloudformation:ExecuteChangeSet
+                  - cloudformation:DeleteChangeSet
+                  - cloudformation:DescribeStackEvents
+                Resource: !Sub 'arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/racks-postgres-*/*'
+              # The racks' Postgres a VPC without one gets (cloudformation/racks-postgres.yaml), only by those names;
+              # it is never deleted by the install, but a stack that fails to be created rolls back
+              - Effect: Allow
+                Action:
+                  - rds:CreateDBCluster
+                  - rds:CreateDBInstance
+                  - rds:CreateDBSubnetGroup
+                  - rds:AddTagsToResource
+                  - rds:ModifyDBCluster
+                  - rds:DeleteDBInstance
+                  - rds:DeleteDBSubnetGroup
+                  - rds:EnableHttpEndpoint
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:rds:${AWS::Region}:${AWS::AccountId}:cluster:racks-postgres-*'
+                  - !Sub 'arn:${AWS::Partition}:rds:${AWS::Region}:${AWS::AccountId}:db:racks-postgres-*'
+                  - !Sub 'arn:${AWS::Partition}:rds:${AWS::Region}:${AWS::AccountId}:subgrp:racks-postgres-*'
+                  - !Sub 'arn:${AWS::Partition}:rds:${AWS::Region}:${AWS::AccountId}:cluster-pg:*'
+                  - !Sub 'arn:${AWS::Partition}:rds:${AWS::Region}:${AWS::AccountId}:pg:*'
+              - Effect: Allow
+                Action:
+                  - rds:DescribeDBInstances
+                  - ec2:DescribeSecurityGroups
+                  - ec2:DescribeSubnets
+                  - ec2:DescribeVpcs
+                  - ec2:DescribeAvailabilityZones
+                  - ec2:DescribeAccountAttributes
+                  - ec2:DescribeInternetGateways
+                Resource: '*'
+              - Effect: Allow
+                Action: ec2:CreateSecurityGroup
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:security-group/*'
+                  - !Sub 'arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:vpc/*'
+              - Effect: Allow
+                Action:
+                  - ec2:AuthorizeSecurityGroupIngress
+                  - ec2:CreateTags
+                  - ec2:DeleteSecurityGroup
+                Resource: !Sub 'arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:security-group/*'
+                Condition:
+                  StringLike:
+                    aws:ResourceTag/aws:cloudformation:stack-name: racks-postgres-*
+              # The security group is tagged while it is created, before it has the tag above
+              - Effect: Allow
+                Action: ec2:CreateTags
+                Resource: !Sub 'arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:security-group/*'
+                Condition:
+                  StringEquals:
+                    ec2:CreateAction: CreateSecurityGroup
+              # The master password RDS keeps in Secrets Manager (ManageMasterUserPassword), with the default key
+              - Effect: Allow
+                Action:
+                  - secretsmanager:CreateSecret
+                  - secretsmanager:TagResource
+                  - secretsmanager:RotateSecret
+                Resource: !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:rds!cluster-*'
+              - Effect: Allow
+                Action:
+                  - kms:DescribeKey
+                  - kms:CreateGrant
+                Resource: '*'
+                Condition:
+                  StringLike:
+                    kms:ViaService:
+                      - !Sub 'rds.${AWS::Region}.amazonaws.com'
+                      - !Sub 'secretsmanager.${AWS::Region}.amazonaws.com'
+              - Effect: Allow
+                Action: iam:CreateServiceLinkedRole
+                Resource: '*'
+                Condition:
+                  StringEquals:
+                    iam:AWSServiceName: rds.amazonaws.com
+              # The master's secret of those clusters alone, read to create their provisioner
+              - Effect: Allow
+                Action:
+                  - secretsmanager:DescribeSecret
+                  - secretsmanager:GetSecretValue
+                Resource: !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:rds!cluster-*'
+                Condition:
+                  StringLike:
+                    secretsmanager:ResourceTag/aws:rds:primaryDBClusterArn: !Sub 'arn:${AWS::Partition}:rds:${AWS::Region}:${AWS::AccountId}:cluster:racks-postgres-*'
               # What the stacks create, with this role's credentials (no service role)
               - Effect: Allow
                 Action:
@@ -137,13 +234,15 @@ Resources:
                 Resource: '*'
               - Effect: Allow
                 Action: rds-data:ExecuteStatement
-                Resource: !Sub 'arn:${AWS::Partition}:rds:${AWS::Region}:${AWS::AccountId}:cluster:*'
+                # The racks' Postgres alone (dev-racks-postgres, racks-postgres-<vpc>), never another cluster of the
+                # account, such as a product's own database
+                Resource: !Sub 'arn:${AWS::Partition}:rds:${AWS::Region}:${AWS::AccountId}:cluster:*racks-postgres*'
               - Effect: Allow
                 Action:
                   - secretsmanager:DescribeSecret
                   - secretsmanager:GetSecretValue
                 Resource: !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:racks-postgres/*/provisioner-*'
-              # The mail relay the dev environments share (MAIL_SECRETS of scripts/provision-aws.mjs), read only
+              # The mail relay the dev environments share (mailSecret of scripts/provision-aws.mjs), read only
               - Effect: Allow
                 Action:
                   - secretsmanager:DescribeSecret
@@ -161,10 +260,12 @@ Resources:
               - Effect: Allow
                 Action: secretsmanager:DescribeSecret
                 Resource: !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:racks-postgres/*'
+              # Deleted by a destroy with a recovery window, restored by an install of the same environment within it
               - Effect: Allow
                 Action:
                   - secretsmanager:GetSecretValue
                   - secretsmanager:DeleteSecret
+                  - secretsmanager:RestoreSecret
                 Resource: !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:racks-postgres/*'
                 Condition:
                   StringEquals:

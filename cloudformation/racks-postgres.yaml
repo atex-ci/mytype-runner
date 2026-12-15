@@ -1,0 +1,109 @@
+AWSTemplateFormatVersion: "2010-09-09"
+# The Postgres the Convox racks of one VPC share, created by the install (scripts/provision-aws.mjs
+# ensureRacksPostgres) the first time an environment of that VPC asks for a database and the VPC has none: the stack
+# and the cluster racks-postgres-<vpc>, tagged atex:racks-postgres=true, where it finds it from then on. The same as
+# atex-contributor's cloudformation/racks-postgres.yaml, which made the clusters before (dev-racks-postgres), but for
+# that tag. Each environment gets its own database and role on it, through the Data API, as its `provisioner` role;
+# the master password is kept by RDS in Secrets Manager. The destroy of an environment never deletes it.
+Description: >
+  The Postgres shared by the Convox racks of one VPC: Aurora PostgreSQL Serverless v2, one database per environment,
+  created by atex-ci/mytype-runner through the Data API.
+
+Parameters:
+  ClusterName:
+    Type: String
+    Description: racks-postgres-<vpc>
+  VpcId:
+    Type: AWS::EC2::VPC::Id
+    Description: The VPC of the racks
+  SubnetIds:
+    Type: List<AWS::EC2::Subnet::Id>
+    Description: Private subnets of that VPC, in two availability zones at least
+  AllowedCidr:
+    Type: String
+    Description: Who may connect on 5432, the racks' instances (the VPC's CIDR)
+  EngineVersion:
+    Type: String
+    Default: "17.11"
+  MinCapacity:
+    Type: Number
+    Default: 0.5
+  MaxCapacity:
+    Type: Number
+    Default: 8
+  DeletionProtection:
+    Type: String
+    Default: "true"
+    AllowedValues: ["true", "false"]
+
+Resources:
+  SubnetGroup:
+    Type: AWS::RDS::DBSubnetGroup
+    Properties:
+      DBSubnetGroupDescription: !Sub "${ClusterName}: the private subnets of the VPC of the racks"
+      SubnetIds: !Ref SubnetIds
+
+  SecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: !Sub "${ClusterName}: Postgres from the instances of the racks"
+      VpcId: !Ref VpcId
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 5432
+          ToPort: 5432
+          CidrIp: !Ref AllowedCidr
+      Tags:
+        - Key: Name
+          Value: !Ref ClusterName
+
+  Cluster:
+    Type: AWS::RDS::DBCluster
+    DeletionPolicy: Snapshot
+    UpdateReplacePolicy: Snapshot
+    Properties:
+      DBClusterIdentifier: !Ref ClusterName
+      Engine: aurora-postgresql
+      EngineVersion: !Ref EngineVersion
+      MasterUsername: atexadmin
+      ManageMasterUserPassword: true
+      # The Data API: databases and users are created from a workstation or a workflow with IAM credentials only
+      EnableHttpEndpoint: true
+      ServerlessV2ScalingConfiguration:
+        MinCapacity: !Ref MinCapacity
+        MaxCapacity: !Ref MaxCapacity
+      DBSubnetGroupName: !Ref SubnetGroup
+      VpcSecurityGroupIds: [!Ref SecurityGroup]
+      StorageEncrypted: true
+      BackupRetentionPeriod: 7
+      CopyTagsToSnapshot: true
+      DeletionProtection: !Ref DeletionProtection
+      Tags:
+        - Key: atex:racks-postgres
+          Value: "true"
+
+  Instance:
+    Type: AWS::RDS::DBInstance
+    Properties:
+      DBClusterIdentifier: !Ref Cluster
+      DBInstanceClass: db.serverless
+      Engine: aurora-postgresql
+      PubliclyAccessible: false
+
+Outputs:
+  Endpoint:
+    Value: !GetAtt Cluster.Endpoint.Address
+    Export:
+      Name: !Sub "${ClusterName}-Endpoint"
+  Port:
+    Value: !GetAtt Cluster.Endpoint.Port
+  ClusterArn:
+    Value: !Sub "arn:${AWS::Partition}:rds:${AWS::Region}:${AWS::AccountId}:cluster:${Cluster}"
+    Export:
+      Name: !Sub "${ClusterName}-ClusterArn"
+  MasterSecretArn:
+    Value: !GetAtt Cluster.MasterUserSecret.SecretArn
+    Export:
+      Name: !Sub "${ClusterName}-MasterSecretArn"
+  SecurityGroupId:
+    Value: !Ref SecurityGroup
