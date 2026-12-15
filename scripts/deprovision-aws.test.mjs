@@ -30,14 +30,14 @@ const deprovision = (aws, overrides = {}) => {
 }
 
 describe('deprovisionAws', () => {
-  it('drops the database and role, deletes their secret, empties the bucket and deletes its stack', () => {
+  it('drops the database and role, schedules their secret for deletion, empties the bucket and deletes its stack', () => {
     const aws = provisioned()
 
     deprovision(aws)
 
     assert.deepEqual(aws.state.roles, [])
     assert.deepEqual(aws.state.databases, [])
-    assert.equal(aws.state.secrets[SECRET], undefined)
+    assert.deepEqual(aws.state.deletedSecrets, [SECRET])
     assert.deepEqual(aws.state.objects, [])
     assert.deepEqual(aws.state.uploads, [])
     assert.equal(aws.state.stacks[`${APP}-resources`], undefined)
@@ -81,9 +81,31 @@ describe('deprovisionAws', () => {
 
     const logs = deprovision(aws)
 
-    assert.ok(logs.some((line) => line.startsWith('No secret')))
+    assert.ok(logs.some((line) => line.endsWith('is scheduled for deletion: its database was dropped already')))
     assert.ok(logs.some((line) => line.startsWith('No stack')))
-    assert.ok(!aws.state.calls.some(([call]) => call === 'cloudformation delete-stack' || call === 's3 rm'))
+    const repeated = [
+      'cloudformation delete-stack',
+      's3 rm',
+      'secretsmanager delete-secret',
+      'rds-data execute-statement',
+    ]
+    assert.ok(!aws.state.calls.some(([call]) => repeated.includes(call)))
+  })
+
+  it('lets an install of the same environment restore the secret and use its password again', () => {
+    const aws = provisioned()
+    const password = JSON.parse(aws.state.secrets[SECRET]).password
+    deprovision(aws)
+    aws.state.statements.length = 0
+
+    const logs = []
+    provisionAws({ config, app: APP, product: 'contributor', aws: aws.aws, log: (line) => logs.push(line) })
+
+    assert.deepEqual(aws.state.deletedSecrets, [])
+    assert.ok(logs.includes(`Restored ${SECRET}, scheduled for deletion by an earlier destroy`))
+    const created = `CREATE ROLE contributor_demo_dev LOGIN PASSWORD '${password}'`
+    assert.ok(aws.state.statements.some(({ sql }) => sql === created))
+    assert.deepEqual(aws.state.databases, ['contributor_demo_dev'])
   })
 
   it('refuses a secret or a stack the install did not make for this environment, and deletes nothing', () => {

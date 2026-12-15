@@ -12,6 +12,8 @@ export const account = ({ secrets = {}, secretTags = {}, roles = [], databases =
   const state = {
     secrets: { ...secrets },
     secretTags: { ...secretTags },
+    // The secrets scheduled for deletion, with a recovery window: still there, unreadable until restored
+    deletedSecrets: [],
     roles: [...roles],
     databases: [...databases],
     objects: [...objects],
@@ -93,14 +95,34 @@ export const account = ({ secrets = {}, secretTags = {}, roles = [], databases =
         if (id.endsWith('/provisioner')) {
           return { ARN: PROVISIONER_ARN }
         }
-        return state.secrets[id] ? { ARN: `arn:${id}`, Tags: state.secretTags[id] ?? [] } : undefined
+        if (!state.secrets[id]) {
+          return undefined
+        }
+        const deleted = state.deletedSecrets.includes(id) ? { DeletedDate: '2026-12-15T00:00:00Z' } : {}
+        return { ARN: `arn:${id}`, Tags: state.secretTags[id] ?? [], ...deleted }
       }
-      case 'secretsmanager delete-secret':
-        delete state.secrets[option('--secret-id')]
+      case 'secretsmanager delete-secret': {
+        const id = option('--secret-id')
+        assert.ok(!state.deletedSecrets.includes(id), `${id} is already scheduled for deletion`)
+        if (args.includes('--force-delete-without-recovery')) {
+          delete state.secrets[id]
+          return {}
+        }
+        state.deletedSecrets.push(id)
         return {}
-      case 'secretsmanager get-secret-value':
-        return { SecretString: state.secrets[option('--secret-id')] }
+      }
+      case 'secretsmanager restore-secret': {
+        const id = option('--secret-id')
+        state.deletedSecrets = state.deletedSecrets.filter((name) => name !== id)
+        return {}
+      }
+      case 'secretsmanager get-secret-value': {
+        const id = option('--secret-id')
+        assert.ok(!state.deletedSecrets.includes(id), `${id} is marked for deletion`)
+        return { SecretString: state.secrets[id] }
+      }
       case 'secretsmanager create-secret':
+        assert.ok(!state.secrets[option('--name')], `${option('--name')} already exists`)
         state.secrets[option('--name')] = input.SecretString
         state.secretTags[option('--name')] = input.Tags
         return {}

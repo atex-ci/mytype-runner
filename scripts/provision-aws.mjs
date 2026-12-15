@@ -237,6 +237,11 @@ const provisionDatabase = (aws, { app, product, vpc, others, log }) => {
     })
   const exists = (statement) => sql('postgres', statement).records[0][0].longValue > 0
 
+  // The secret a destroy of this environment scheduled for deletion (deprovision-aws.mjs): its password serves again
+  if (aws.tryJson(['secretsmanager', 'describe-secret', '--secret-id', name])?.DeletedDate) {
+    aws.run(['secretsmanager', 'restore-secret', '--secret-id', name])
+    log(`Restored ${name}, scheduled for deletion by an earlier destroy`)
+  }
   let secret = secretValue(aws, name)
   const roleExists = exists(`SELECT count(*) FROM pg_roles WHERE rolname = '${database}'`)
   if (roleExists && !secret) {

@@ -7,7 +7,7 @@
 //          rack's account
 //   run    with that role's credentials: the bucket emptied, the stack <environment>-resources deleted (its bucket and
 //          the app's policy); the environment's other databases (DATABASES), its database and role dropped, then
-//          their secret deleted
+//          their secret scheduled for deletion, restorable for SECRET_RECOVERY_DAYS
 // Only what the install made is deleted: a stack or a secret without the install's tags for this environment is
 // refused. A rerun deletes what is left.
 import { pathToFileURL } from 'node:url'
@@ -62,9 +62,13 @@ const deprovisionBucket = (aws, { app, log }) => {
   aws.run(['cloudformation', 'wait', 'stack-delete-complete', '--stack-name', name])
 }
 
+// The days a destroyed environment's secret can be restored in, as MyType's destroy keeps its secrets; an install of
+// the same environment within them restores it (provision-aws.mjs)
+export const SECRET_RECOVERY_DAYS = 7
+
 /**
  * The environment's other databases (`others`, DATABASES), its database and role dropped as the provisioner, then the
- * secret of its DATABASE_URL deleted.
+ * secret of its DATABASE_URL scheduled for deletion, recoverable for SECRET_RECOVERY_DAYS.
  */
 const deprovisionDatabase = (aws, { app, vpc, others, log }) => {
   const cluster = racksPostgres(aws, vpc)
@@ -78,6 +82,10 @@ const deprovisionDatabase = (aws, { app, vpc, others, log }) => {
   }
   if (!madeFor(secret.Tags, app)) {
     fail(`The secret ${name} was not made by the install of ${app}: nothing is dropped`)
+  }
+  if (secret.DeletedDate) {
+    log(`The secret ${name} is scheduled for deletion: its database was dropped already`)
+    return
   }
   const provisioner = aws.json(['secretsmanager', 'describe-secret', '--secret-id', `racks-postgres/${id}/provisioner`])
   const sql = (statement) =>
@@ -93,7 +101,8 @@ const deprovisionDatabase = (aws, { app, vpc, others, log }) => {
   }
   sql(`DROP DATABASE IF EXISTS ${database} WITH (FORCE)`)
   sql(`DROP ROLE IF EXISTS ${database}`)
-  aws.run(['secretsmanager', 'delete-secret', '--secret-id', name, '--force-delete-without-recovery'])
+  const window = String(SECRET_RECOVERY_DAYS)
+  aws.run(['secretsmanager', 'delete-secret', '--secret-id', name, '--recovery-window-in-days', window])
 }
 
 /**
