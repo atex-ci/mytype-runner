@@ -7,16 +7,21 @@
 //             reads it with, attached to the app's role as its IamPolicy (no access key);
 //   database  the environment's role and database, of the same name, with its `keycloak` schema, on the Postgres the
 //             racks of the rack's VPC share (the Aurora cluster tagged atex:racks-postgres=true), created through the
-//             RDS Data API as its `provisioner` role; the DATABASE_URL is kept in Secrets Manager as
+//             RDS Data API as its `provisioner` role. A VPC without one gets it first: the stack
+//             racks-postgres-<vpc> of cloudformation/racks-postgres.yaml, then its `provisioner` role and that role's
+//             secret, so any rack can be installed on without a step by hand but the role below. The DATABASE_URL is kept in Secrets Manager as
 //             racks-postgres/<cluster>/<database>, so a rerun reuses it. With DATABASES=<name>,… (the product's other
 //             databases, apps/installer `databases` of atex-products/mytype), also <database>_<name> for each, owned
 //             by the same role, its URL in <NAME>_DATABASE_URL;
-//   mail      nothing: the relay of the rack's dev environments (MAIL_SECRETS), one test mailbox they share, is read
-//             from its secret and set on the app; the destroy leaves it alone.
+//   mail      nothing: the relay of the rack's dev environments (mailSecret: MAIL_SECRETS, else racks-mail/default
+//             of the rack's account), one test mailbox they share, is read from its secret and set on the app; the
+//             destroy leaves it alone.
 // The job assumes the role of cloudformation/install-role.yaml of the rack's account first (`role` prints it for the
-// workflow). A rerun of a failed install creates only what is missing.
+// workflow): the account is the one of the rack's stack, which Convox lists (scripts/rack-account.mjs), so the role
+// must have been deployed there once, by hand. A rerun of a failed install creates only what is missing.
 //
-//   ENV_FILE_CONTENT=<base64> node scripts/provision-aws.mjs role    role=<arn> and region=<region> for $GITHUB_OUTPUT
+//   ENV_FILE_CONTENT=<base64> CONVOX_TOKEN=… node scripts/provision-aws.mjs role
+//       role=<arn>, region=<region> and required=<true|false> for $GITHUB_OUTPUT
 import { spawnSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
@@ -25,6 +30,7 @@ import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { maskCommand } from './decrypt-secrets.mjs'
 import { parseEnvFile } from './env-file.mjs'
+import { convoxSystem, installRoleOf } from './rack-account.mjs'
 
 export const RESOURCES = ['bucket', 'database', 'mail']
 
@@ -44,25 +50,23 @@ export const PROVISIONED_VARIABLES = {
   ],
 }
 
-// The role of cloudformation/install-role.yaml in the account of each rack whose environments are provisioned
-export const INSTALL_ROLES = {
-  'atex-development/atex-dev': {
-    role: 'arn:aws:iam::614675827434:role/mytype-runner-install',
-    region: 'eu-west-1',
-  },
-}
-
-// The secret of the mail relay the install sets on an environment with PROVISION=mail, in the account of each rack
-// that has one: a JSON of host, port, secure, requireTls, user, password, fromAddress, fromName. On atex-dev, a
+// The secret of the mail relay the install sets on an environment with PROVISION=mail, in the account of a rack listed
+// here; any other rack's is DEFAULT_MAIL_SECRET of its account: a JSON of host, port, secure, requireTls, user, password, fromAddress, fromName. On atex-dev, a
 // shared Ethereal mailbox (https://ethereal.email): it accepts every mail and delivers none, and shows them to whoever
 // signs in with the same user and password.
 export const MAIL_SECRETS = {
   'atex-development/atex-dev': 'racks-mail/ethereal',
 }
 
+export const DEFAULT_MAIL_SECRET = 'racks-mail/default'
+
+/** The secret of the mail relay of a rack's dev environments. */
+export const mailSecret = (rack) => MAIL_SECRETS[rack] ?? DEFAULT_MAIL_SECRET
+
 export const RACKS_POSTGRES_TAG = 'atex:racks-postgres'
 
 const TEMPLATE = fileURLToPath(new URL('../cloudformation/environment-resources.yaml', import.meta.url))
+const POSTGRES_TEMPLATE = fileURLToPath(new URL('../cloudformation/racks-postgres.yaml', import.meta.url))
 const PUBLIC_URL_ENTRY = /^[A-Z][A-Z0-9_]*:([a-z][a-z0-9-]*)/
 
 const fail = (message) => {
@@ -115,24 +119,25 @@ export const provisionList = ({ PROVISION: list = '' }) => {
   return asked
 }
 
-/** The role and the region of the rack's account, for an environment that has something to provision. */
-export const installRoleFor = (config) => {
-  if (provisionList(config).length === 0) {
-    return undefined
-  }
-  return (
-    INSTALL_ROLES[config.CONVOX_RACK] ??
-    fail(`The install provisions nothing on ${config.CONVOX_RACK}: INSTALL_ROLES of scripts/provision-aws.mjs has no role for it`)
-  )
-}
+/**
+ * The role and the region of the rack's account, for an environment that has something to provision; `systemOf(rack)`
+ * answers what Convox lists about the rack (convoxSystem), asked only then.
+ */
+export const installRoleFor = (config, systemOf) =>
+  provisionList(config).length === 0 ? undefined : installRoleOf(config.CONVOX_RACK, systemOf(config.CONVOX_RACK))
 
 /**
- * The role and the region the `secrets` job assumes: the install's, for an environment with something to provision;
- * for one with custom domains only, the role of its rack's account when there is one, to read its certificates
- * (scripts/check-certs.mjs). Nothing otherwise.
+ * The role and the region the `secrets` job assumes: the install's, for an environment with something to provision,
+ * `required`; for one with custom domains only, the same role, to read its certificates (scripts/check-certs.mjs),
+ * not required: an account that has not deployed it leaves them unchecked. Nothing otherwise.
  */
-export const accountRoleFor = (config) =>
-  installRoleFor(config) ?? ((config.DOMAINS ?? '').trim() !== '' ? INSTALL_ROLES[config.CONVOX_RACK] : undefined)
+export const accountRoleFor = (config, systemOf) => {
+  const required = provisionList(config).length > 0
+  if (!required && (config.DOMAINS ?? '').trim() === '') {
+    return undefined
+  }
+  return { ...installRoleOf(config.CONVOX_RACK, systemOf(config.CONVOX_RACK)), required }
+}
 
 /** The stack of a rack, its name after the organization's. */
 export const rackStack = (rack) => rack.split('/').at(-1)
@@ -161,10 +166,27 @@ export const uploadOrigin = ({ PUBLIC_URLS: list = '' }, app, routerHost) => {
 const outputsOf = (stack) =>
   Object.fromEntries((stack?.Outputs ?? []).map(({ OutputKey, OutputValue }) => [OutputKey, OutputValue]))
 
-/** The rack's router host and VPC, from its stack. */
+const splitList = (value = '') =>
+  value
+    .split(',')
+    .map((item) => item.trim())
+    .filter((item) => item !== '')
+
+/**
+ * The rack's router host, VPC and region, from its stack; and what a Postgres of its VPC needs: the private subnets
+ * (the public ones on a rack without), the VPC's CIDR.
+ */
 export const rackOf = (aws, rack) => {
-  const outputs = outputsOf(aws.json(['cloudformation', 'describe-stacks', '--stack-name', rackStack(rack)]).Stacks[0])
-  return { routerHost: outputs.RouterHost ?? fail(`The stack of ${rack} has no RouterHost`), vpc: outputs.Vpc }
+  const stack = aws.json(['cloudformation', 'describe-stacks', '--stack-name', rackStack(rack)]).Stacks[0]
+  const outputs = outputsOf(stack)
+  const privateSubnets = splitList(outputs.SubnetsPrivate)
+  return {
+    routerHost: outputs.RouterHost ?? fail(`The stack of ${rack} has no RouterHost`),
+    vpc: outputs.Vpc,
+    region: /^arn:aws[\w-]*:cloudformation:([a-z0-9-]+):/.exec(stack.StackId ?? '')?.[1] ?? outputs.AwsRegion,
+    subnets: privateSubnets.length > 0 ? privateSubnets : splitList(outputs.Subnets),
+    cidr: outputs.Vpccidr,
+  }
 }
 
 /** The stack of the environment's bucket and policy, created or brought up to date. */
@@ -194,8 +216,8 @@ const provisionBucket = (aws, { config, app, product, routerHost }) => {
   return { bucket: outputs.BucketName, policyArn: outputs.PolicyArn }
 }
 
-/** The racks' Postgres of the VPC: the one cluster tagged atex:racks-postgres=true in it. */
-export const racksPostgres = (aws, vpc) => {
+/** The clusters of the VPC tagged atex:racks-postgres=true. */
+const taggedClusters = (aws, vpc) => {
   const tagged = aws
     .json(['rds', 'describe-db-clusters'])
     .DBClusters.filter(({ TagList = [] }) => TagList.some(({ Key, Value }) => Key === RACKS_POSTGRES_TAG && Value === 'true'))
@@ -204,10 +226,106 @@ export const racksPostgres = (aws, vpc) => {
       aws.json(['rds', 'describe-db-subnet-groups', '--db-subnet-group-name', DBSubnetGroup]).DBSubnetGroups[0]
         ?.VpcId === vpc
   )
+  return inVpc
+}
+
+/** The racks' Postgres of the VPC: the one cluster tagged atex:racks-postgres=true in it. */
+export const racksPostgres = (aws, vpc) => {
+  const inVpc = taggedClusters(aws, vpc)
   if (inVpc.length !== 1) {
     fail(`${inVpc.length} Aurora clusters tagged ${RACKS_POSTGRES_TAG}=true in ${vpc}: one is needed`)
   }
   return inVpc[0]
+}
+
+/** The stack, and the cluster, of the Postgres the install creates in a VPC that has none. */
+export const postgresStackName = (vpc) => `racks-postgres-${vpc}`
+
+const IN_PROGRESS = /_IN_PROGRESS$/
+
+/**
+ * The `provisioner` role of a racks' Postgres the install created, and its secret racks-postgres/<cluster>/provisioner
+ * (the same as atex-contributor's scripts/racks-postgres-provisioner.sh), made as the master, whose secret RDS keeps.
+ * Nothing when the secret exists; a role without it is refused: its password is unknown.
+ */
+const provisionProvisioner = (aws, cluster, log) => {
+  const id = cluster.DBClusterIdentifier
+  const name = `racks-postgres/${id}/provisioner`
+  if (aws.tryJson(['secretsmanager', 'describe-secret', '--secret-id', name])) {
+    return
+  }
+  const master = cluster.MasterUserSecret?.SecretArn ?? fail(`${id} has no master secret kept by RDS`)
+  const sql = (statement) =>
+    aws.jsonWithFile(['rds-data', 'execute-statement'], {
+      resourceArn: cluster.DBClusterArn,
+      secretArn: master,
+      database: 'postgres',
+      sql: statement,
+    })
+  if (sql("SELECT count(*) FROM pg_roles WHERE rolname = 'provisioner'").records[0][0].longValue > 0) {
+    fail(`The role provisioner exists on ${id} without the secret ${name}: create the secret by hand`)
+  }
+  // Hex: nothing to escape in SQL
+  const password = randomBytes(24).toString('hex')
+  log(maskCommand(password))
+  aws.runWithFile(['secretsmanager', 'create-secret', '--name', name], {
+    Description: `The provisioner role of ${id}, which creates the database of each environment (mytype-runner)`,
+    SecretString: JSON.stringify({
+      engine: 'postgres',
+      username: 'provisioner',
+      password,
+      host: cluster.Endpoint,
+      port: String(cluster.Port),
+      dbname: 'postgres',
+      dbClusterIdentifier: id,
+    }),
+    Tags: [{ Key: 'ManagedBy', Value: 'mytype-runner' }],
+  })
+  sql(`CREATE ROLE provisioner LOGIN CREATEDB CREATEROLE PASSWORD '${password}'`)
+  sql("ALTER ROLE provisioner SET createrole_self_grant = 'set, inherit'")
+}
+
+/**
+ * The racks' Postgres of the rack's VPC: the one there is, or, when there is none, the one the install creates (the
+ * stack racks-postgres-<vpc>, waited for when another install is creating it) with its provisioner. Two tagged
+ * clusters in the VPC are refused: which one is meant is not known.
+ */
+export const ensureRacksPostgres = (aws, { vpc, subnets, cidr }, log) => {
+  const found = taggedClusters(aws, vpc)
+  if (found.length > 1) {
+    fail(`${found.length} Aurora clusters tagged ${RACKS_POSTGRES_TAG}=true in ${vpc}: one is needed`)
+  }
+  if (found.length === 1) {
+    return found[0]
+  }
+  const stack = postgresStackName(vpc)
+  const existing = aws.tryJson(['cloudformation', 'describe-stacks', '--stack-name', stack])?.Stacks?.[0]
+  if (existing && IN_PROGRESS.test(existing.StackStatus ?? '')) {
+    aws.run(['cloudformation', 'wait', 'stack-create-complete', '--stack-name', stack])
+  } else {
+    if (subnets.length < 2 || !cidr) {
+      fail(`The stack of the rack names ${subnets.length} subnets and ${cidr ? 'a' : 'no'} CIDR in ${vpc}: no Postgres can be created there`)
+    }
+    aws.run([
+      'cloudformation',
+      'deploy',
+      '--stack-name',
+      stack,
+      '--template-file',
+      POSTGRES_TEMPLATE,
+      '--no-fail-on-empty-changeset',
+      '--parameter-overrides',
+      `ClusterName=${stack}`,
+      `VpcId=${vpc}`,
+      `SubnetIds=${subnets.join(',')}`,
+      `AllowedCidr=${cidr}`,
+      '--tags',
+      'ManagedBy=mytype-runner',
+    ])
+  }
+  const cluster = racksPostgres(aws, vpc)
+  provisionProvisioner(aws, cluster, log)
+  return cluster
 }
 
 /** The secret's value, or undefined when there is no such secret. */
@@ -221,8 +339,8 @@ export const secretValue = (aws, id) => {
  * (made first, so a failed run leaves nothing behind it cannot pick up again), and its other databases (`others`,
  * DATABASES) owned by the role. Returns the variables: DATABASE_URL and one URL per other database.
  */
-const provisionDatabase = (aws, { app, product, vpc, others, log }) => {
-  const cluster = racksPostgres(aws, vpc)
+const provisionDatabase = (aws, { app, product, rack, others, log }) => {
+  const cluster = ensureRacksPostgres(aws, rack, log)
   const id = cluster.DBClusterIdentifier
   const database = databaseName(app)
   const provisioner = aws.json(['secretsmanager', 'describe-secret', '--secret-id', `racks-postgres/${id}/provisioner`])
@@ -298,10 +416,12 @@ const provisionDatabase = (aws, { app, product, vpc, others, log }) => {
 
 /** The variables of the rack's mail relay, from its secret (MAIL_SECRETS); its password masked in the log. */
 export const provisionMail = (aws, { config, log }) => {
-  const id =
-    MAIL_SECRETS[config.CONVOX_RACK] ??
-    fail(`PROVISION asks for mail, but ${config.CONVOX_RACK} has no relay: MAIL_SECRETS of scripts/provision-aws.mjs`)
-  const relay = secretValue(aws, id) ?? fail(`The secret ${id} of the mail relay does not exist`)
+  const id = mailSecret(config.CONVOX_RACK)
+  const relay =
+    secretValue(aws, id) ??
+    fail(
+      `The secret ${id} of the mail relay of ${config.CONVOX_RACK} does not exist in its account: create it (JSON of host, port, secure, requireTls, user, password, fromAddress, fromName), or fill in the Mail step of the installer`
+    )
   const missing = ['host', 'port', 'user', 'password', 'fromAddress'].filter((key) => !relay[key])
   if (missing.length > 0) {
     fail(`The secret ${id} of the mail relay has no ${missing.join(', ')}`)
@@ -330,12 +450,12 @@ export const provisionAws = ({ config, app, product, aws, log }) => {
   if (asked.length === 0) {
     return { variables: {}, policyArn: undefined }
   }
-  const { region } = installRoleFor(config)
-  const { routerHost, vpc } = rackOf(aws, config.CONVOX_RACK)
+  const rack = rackOf(aws, config.CONVOX_RACK)
+  const { routerHost, region } = rack
   const variables = {}
   let policyArn
   if (asked.includes('database')) {
-    Object.assign(variables, provisionDatabase(aws, { app, product, vpc, others, log }))
+    Object.assign(variables, provisionDatabase(aws, { app, product, rack, others, log }))
   }
   if (asked.includes('bucket')) {
     const created = provisionBucket(aws, { config, app, product, routerHost })
@@ -395,9 +515,16 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       fail('Usage: provision-aws.mjs role')
     }
     const config = parseEnvFile(Buffer.from(process.env.ENV_FILE_CONTENT ?? '', 'base64').toString('utf8'))
-    const found = accountRoleFor(config)
+    const found = accountRoleFor(config, (rack) => convoxSystem(rack))
+    if (found) {
+      // On stderr: stdout goes to $GITHUB_OUTPUT
+      console.error(
+        `::notice::The install assumes ${found.role}. If AWS refuses it, deploy cloudformation/install-role.yaml once in the account ${found.account} (${found.region})`
+      )
+    }
     console.log(`role=${found?.role ?? ''}`)
     console.log(`region=${found?.region ?? ''}`)
+    console.log(`required=${found?.required ?? false}`)
   } catch (error) {
     console.error(`::error::${error.message}`)
     process.exit(1)
