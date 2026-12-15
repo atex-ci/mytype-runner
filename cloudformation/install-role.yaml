@@ -88,8 +88,17 @@ Resources:
                   - cloudformation:DeleteStack
                 Resource:
                   - !Sub 'arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/*-resources/*'
-                  - !Sub 'arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/racks-postgres-*/*'
                   - !Sub 'arn:${AWS::Partition}:cloudformation:${AWS::Region}:aws:transform/*'
+              # The racks' Postgres stack is created and brought up to date, never deleted: it outlives every
+              # environment, and its cluster holds the databases of all of them
+              - Effect: Allow
+                Action:
+                  - cloudformation:CreateChangeSet
+                  - cloudformation:DescribeChangeSet
+                  - cloudformation:ExecuteChangeSet
+                  - cloudformation:DeleteChangeSet
+                  - cloudformation:DescribeStackEvents
+                Resource: !Sub 'arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/racks-postgres-*/*'
               # The racks' Postgres a VPC without one gets (cloudformation/racks-postgres.yaml), only by those names;
               # it is never deleted by the install, but a stack that fails to be created rolls back
               - Effect: Allow
@@ -225,7 +234,9 @@ Resources:
                 Resource: '*'
               - Effect: Allow
                 Action: rds-data:ExecuteStatement
-                Resource: !Sub 'arn:${AWS::Partition}:rds:${AWS::Region}:${AWS::AccountId}:cluster:*'
+                # The racks' Postgres alone (dev-racks-postgres, racks-postgres-<vpc>), never another cluster of the
+                # account, such as a product's own database
+                Resource: !Sub 'arn:${AWS::Partition}:rds:${AWS::Region}:${AWS::AccountId}:cluster:*racks-postgres*'
               - Effect: Allow
                 Action:
                   - secretsmanager:DescribeSecret
