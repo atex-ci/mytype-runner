@@ -46,13 +46,14 @@ case "$1 $2" in
   "apps info") printf 'Name        %s\\nStatus      running\\n' "$3" ;;
   "env set") cat >> "$state/env-$app" ;;
   "env --app") cat "$state/env-$app" ;;
+  "apps params") if [ "$3" = set ]; then printf '%s\n' "$4" | sed 's/=/  /' > "$state/params-$app"; else printf 'NAME  VALUE\n'; cat "$state/params-$app" 2>/dev/null; fi ;;
   "registries --rack") printf 'SERVER  USERNAME\\n'; [ -f "$state/registries" ] && cat "$state/registries" ;;
   "registries add") printf '%s  %s\\n' "$3" "$4" >> "$state/registries"; printf '%s\\n' "$5" > "$state/registry-token" ;;
   *) printf 'APP  STATUS  GENERATION\\n'; [ -f "$state/apps" ] && sed 's/$/  running  2/' "$state/apps" ;;
 esac
 `
 
-const rack = ({ apps = {}, registries = [], rackEnv = {}, timeline = [] } = {}) => {
+const rack = ({ apps = {}, params = {}, registries = [], rackEnv = {}, timeline = [] } = {}) => {
   const state = mkdtempSync(join(tmpdir(), 'fake-convox-'))
   writeFileSync(join(state, 'convox'), FAKE_CONVOX)
   chmodSync(join(state, 'convox'), 0o755)
@@ -62,6 +63,9 @@ const rack = ({ apps = {}, registries = [], rackEnv = {}, timeline = [] } = {}) 
   writeFileSync(join(state, 'apps'), Object.keys(apps).map((app) => `${app}\n`).join(''))
   for (const [app, variables] of Object.entries(apps)) {
     writeFileSync(join(state, `env-${app}`), variables)
+  }
+  for (const [app, lines] of Object.entries(params)) {
+    writeFileSync(join(state, `params-${app}`), lines)
   }
   const out = []
   const err = []
@@ -334,8 +338,8 @@ describe('prepareApp, for an environment file that asks to provision', () => {
     .replace('CONVOX_RACK=atex-cloud/newsbeat-prod', 'CONVOX_RACK=atex-development/atex-dev')
     .replace('URL=\n', 'URL=\nPUBLIC_URLS=AUTH_URL:portal,API_BASE_URL:api\nPROVISION=database,bucket\n')
 
-  const prepareProvisioned = async (overrides = {}) => {
-    const r = rack()
+  const prepareProvisioned = async (overrides = {}, fakeRack = {}) => {
+    const r = rack(fakeRack)
     const aws = account()
     const logged = []
     const result = prepareApp({
@@ -348,6 +352,24 @@ describe('prepareApp, for an environment file that asks to provision', () => {
     })
     return { ...r, aws, logged, result }
   }
+
+  it('leaves the bucket policy of a rerun as it is: CloudFormation refuses a change that changes nothing', async () => {
+    const r = await prepareProvisioned({}, { apps: { 'contributor-test': 'INSTALLED_PRODUCT=contributor\n' } })
+    await r.result
+    const first = r.calls().match(/apps params set/g)?.length ?? 0
+
+    const again = await prepareProvisioned(
+      {},
+      {
+        apps: { 'contributor-test': 'INSTALLED_PRODUCT=contributor\n' },
+        params: { 'contributor-test': 'IamPolicy  arn:aws:iam::614675827434:policy/mytype-runner/contributor-test-access\n' },
+      }
+    )
+    await again.result
+
+    assert.equal(first, 1)
+    assert.doesNotMatch(again.calls(), /apps params set/)
+  })
 
   it('creates the app, then its database and bucket, attaches the bucket policy and sets their variables with the others', async () => {
     const r = await prepareProvisioned()

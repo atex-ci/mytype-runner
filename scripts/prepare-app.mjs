@@ -194,8 +194,10 @@ export const prepareApp = async ({ env, github, run, runWithInput, aws, logging,
   // After the app: the app is this install's (createAppLine refuses another's), and so is what its name names
   const provisioned = provisionAws({ config, app: environment, product, aws, log })
   if (provisioned.policyArn) {
+    // Only when it differs: a rerun that sets the same value gets "No updates are to be performed" from CloudFormation
+    const on = (...args) => words('convox', 'apps', 'params', ...args, '--app', environment, '--rack', rack)
     await run(
-      words('convox', 'apps', 'params', 'set', `IamPolicy=${provisioned.policyArn}`, '--app', environment, '--rack', rack)
+      `${on()} | awk '$1 == "IamPolicy" {print $2}' | grep -qx ${quote(provisioned.policyArn)} || ${on('set', `IamPolicy=${provisioned.policyArn}`)}`
     )
   }
   const logged = await provisionLogging({ config, app: environment, product, ...logging, log })

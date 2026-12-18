@@ -152,15 +152,20 @@ export const databaseName = (app) => app.replaceAll('-', '_')
 export const otherDatabaseName = (app, name) => `${databaseName(app)}_${name}`
 
 /**
- * The origin the browser uploads from: the URL Convox gives the service of the environment's first public URL
- * (PUBLIC_URLS, the portal's), <app>-<service>.<the rack's router host>, lowercased as a browser sends it.
+ * The origin the browser uploads from, that of the service of the environment's first public URL (PUBLIC_URLS, the
+ * portal's): its custom domain when DOMAINS gives it one (`<service>:<host>`), where the browser then opens it,
+ * otherwise the URL Convox gives it, <app>-<service>.<the rack's router host>; lowercased as a browser sends it.
  */
-export const uploadOrigin = ({ PUBLIC_URLS: list = '' }, app, routerHost) => {
+export const uploadOrigin = ({ PUBLIC_URLS: list = '', DOMAINS: domains = '' }, app, routerHost) => {
   const service = PUBLIC_URL_ENTRY.exec(list.split(',')[0]?.trim() ?? '')?.[1]
   if (!service) {
     fail('PUBLIC_URLS names no service: the bucket has no origin to allow')
   }
-  return `https://${app}-${service}.${routerHost}`.toLowerCase()
+  const custom = domains
+    .split(',')
+    .map((entry) => entry.trim().split(':'))
+    .find(([name, host]) => name === service && host)?.[1]
+  return `https://${custom ?? `${app}-${service}.${routerHost}`}`.toLowerCase()
 }
 
 const outputsOf = (stack) =>
