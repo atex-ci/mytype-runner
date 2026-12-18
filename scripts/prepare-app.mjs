@@ -23,6 +23,11 @@ const REPOSITORY = 'atex-products/mytype'
 
 export { CONVOX_LOGIN }
 
+// The private registries the install can log the rack into, by host, each with the secret of this repository that
+// holds a read-only token for it (the user is the owner of this repository). The images of a manifest on any other
+// host are pulled as they are: public, or on a registry every rack already has.
+export const REGISTRIES = { 'ghcr.io': 'GHCR_READ_TOKEN' }
+
 const fail = (message) => {
   throw new Error(message)
 }
@@ -71,6 +76,31 @@ export const createAppLine = ({ rack, app, product }) => {
   ].join(' ')
 }
 
+/** The hosts of REGISTRIES the images of a manifest are pulled from, each once, in the order the manifest names them. */
+export const manifestRegistries = (manifest) => [
+  ...new Set(
+    [...manifest.matchAll(/^\s*image:\s*["']?([^\s"'#]+)/gm)]
+      .map(([, image]) => image.split('/')[0])
+      .filter((host) => Object.hasOwn(REGISTRIES, host))
+  ),
+]
+
+/**
+ * The rack pulls the images of the manifest when it builds, so it needs the registries they are on. A registry the rack
+ * lists (with or without https://) is left as it is; a missing one is added with the token of its secret, which the
+ * line reads from the environment: it is never on the line that is printed. Without that secret the line fails and
+ * says what to set.
+ */
+export const registryLine = ({ rack, host, user }) => {
+  const secret = REGISTRIES[host]
+  const missing = `${host} is not a registry of ${rack} and the secret ${secret} of this repository is empty: set it to a read:packages token, or add the registry by hand: convox registries add ${host} <user> <token> --rack ${rack}`
+  return [
+    `${words('convox', 'registries', '--rack', rack)} | awk 'NR>1 {sub("^https://", "", $1); print $1}' | grep -qx ${quote(host)} ||`,
+    `{ [ -n "$${secret}" ] || { echo ${quote(missing)} >&2; exit 1; };`,
+    `${words('convox', 'registries', 'add', host, user)} "$${secret}" ${words('--rack', rack)}; }`,
+  ].join(' ')
+}
+
 /** What the inputs say, checked before anything is created: the first thing wrong, or nothing. */
 const checkInputs = ({ env, config }) => {
   const { PRODUCT: product = '', ENVIRONMENT: environment = '' } = env
@@ -105,7 +135,7 @@ const checkInputs = ({ env, config }) => {
 /**
  * Prepares the app on the rack, after what its environment file asks to provision in the rack's AWS account
  * (provision-aws.mjs) and its logging (provision-logging.mjs), whose variables are set with the others. `github`
- * answers { branch(), file(path) } (does it exist on the branch); `run(line)` and `runWithInput(line, input)` run a
+ * answers { branch(), file(path) } (does it exist on the branch) and content(path) (its text on the branch); `run(line)` and `runWithInput(line, input)` run a
  * shell line; `aws` runs the AWS CLI; `logging` is { sentry, logtail } (loggingClients); `log` prints a workflow
  * command.
  */
@@ -148,7 +178,18 @@ export const prepareApp = async ({ env, github, run, runWithInput, aws, logging,
   }
 
   const rack = config.CONVOX_RACK
+  const registries = manifestRegistries(await github.content(config.CONVOX_MANIFEST))
+  for (const host of registries) {
+    const token = env[REGISTRIES[host]] ?? ''
+    if (token !== '') {
+      log(`::add-mask::${token}`)
+    }
+  }
   await run(CONVOX_LOGIN)
+  // Before the app: a rack that cannot pull the images fails here, with nothing created
+  for (const host of registries) {
+    await run(registryLine({ rack, host, user: env.GH_OWNER }))
+  }
   await run(createAppLine({ rack, app: environment, product }))
   // After the app: the app is this install's (createAppLine refuses another's), and so is what its name names
   const provisioned = provisionAws({ config, app: environment, product, aws, log })
@@ -184,10 +225,10 @@ export const shell = ({ env = process.env, out = process.stdout, err = process.s
 const githubOf = (env) => {
   const { GH_OWNER: owner = '', GH_PASSWORD: password = '', GIT_BRANCH: branch = '' } = env
   const authorization = `Basic ${Buffer.from(`${owner}:${password}`).toString('base64')}`
+  const get = (path, accept = 'application/vnd.github+json') =>
+    fetch(`https://api.github.com/repos/${REPOSITORY}/${path}`, { headers: { Authorization: authorization, Accept: accept } })
   const present = async (path, what) => {
-    const response = await fetch(`https://api.github.com/repos/${REPOSITORY}/${path}`, {
-      headers: { Authorization: authorization, Accept: 'application/vnd.github+json' },
-    })
+    const response = await get(path)
     if (response.status === 404) {
       return false
     }
@@ -200,6 +241,13 @@ const githubOf = (env) => {
   return {
     branch: () => present(`git/ref/heads/${encode(branch)}`, `the branch ${branch}`),
     file: (path) => present(`contents/${encode(path)}?ref=${encodeURIComponent(branch)}`, path),
+    content: async (path) => {
+      const response = await get(`contents/${encode(path)}?ref=${encodeURIComponent(branch)}`, 'application/vnd.github.raw+json')
+      if (!response.ok) {
+        fail(`GitHub answered ${response.status} about ${path}`)
+      }
+      return response.text()
+    },
   }
 }
 

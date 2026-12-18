@@ -6,7 +6,15 @@ import { join } from 'node:path'
 import { describe, it } from 'node:test'
 import { account } from './aws-test-helpers.mjs'
 import { b64, encrypt, pair } from './envelope-test-helpers.mjs'
-import { childEnvironment, createAppLine, parseVariables, prepareApp, shell } from './prepare-app.mjs'
+import {
+  childEnvironment,
+  createAppLine,
+  manifestRegistries,
+  parseVariables,
+  prepareApp,
+  registryLine,
+  shell,
+} from './prepare-app.mjs'
 
 const keys = pair()
 const CONTEXT = 'contributor/contributor-test'
@@ -38,21 +46,26 @@ case "$1 $2" in
   "apps info") printf 'Name        %s\\nStatus      running\\n' "$3" ;;
   "env set") cat >> "$state/env-$app" ;;
   "env --app") cat "$state/env-$app" ;;
+  "registries --rack") printf 'SERVER  USERNAME\\n'; [ -f "$state/registries" ] && cat "$state/registries" ;;
+  "registries add") printf '%s  %s\\n' "$3" "$4" >> "$state/registries"; printf '%s\\n' "$5" > "$state/registry-token" ;;
   *) printf 'APP  STATUS  GENERATION\\n'; [ -f "$state/apps" ] && sed 's/$/  running  2/' "$state/apps" ;;
 esac
 `
 
-const rack = ({ apps = {}, timeline = [] } = {}) => {
+const rack = ({ apps = {}, registries = [], rackEnv = {}, timeline = [] } = {}) => {
   const state = mkdtempSync(join(tmpdir(), 'fake-convox-'))
   writeFileSync(join(state, 'convox'), FAKE_CONVOX)
   chmodSync(join(state, 'convox'), 0o755)
+  if (registries.length > 0) {
+    writeFileSync(join(state, 'registries'), registries.map((server) => `${server}  someone\n`).join(''))
+  }
   writeFileSync(join(state, 'apps'), Object.keys(apps).map((app) => `${app}\n`).join(''))
   for (const [app, variables] of Object.entries(apps)) {
     writeFileSync(join(state, `env-${app}`), variables)
   }
   const out = []
   const err = []
-  const env = { ...process.env, PATH: `${state}:${process.env.PATH}`, STATE: state, CONVOX_TOKEN: 'test-token' }
+  const env = { ...process.env, PATH: `${state}:${process.env.PATH}`, STATE: state, CONVOX_TOKEN: 'test-token', ...rackEnv }
   const calls = () => (existsSync(join(state, 'calls')) ? readFileSync(join(state, 'calls'), 'utf8') : '')
   const variables = (app = 'contributor-test') => readFileSync(join(state, `env-${app}`), 'utf8')
   const io = shell({
@@ -63,9 +76,10 @@ const rack = ({ apps = {}, timeline = [] } = {}) => {
   return { state, env, calls, variables, out, err, ...io }
 }
 
-const present = ({ branch = true, files = [] } = {}) => ({
+const present = ({ branch = true, files = [], contents = {} } = {}) => ({
   branch: async () => branch,
   file: async (path) => files.includes(path),
+  content: async (path) => contents[path] ?? '',
 })
 const manifestFiles = ['apps/contributor/convox.yml', 'apps/contributor/Dockerfile.dockerignore']
 
@@ -488,5 +502,81 @@ describe('prepareApp, for an environment file that asks for logging', () => {
       /LOGGING is true or false/
     )
     assert.equal(r.calls(), '')
+  })
+})
+
+const ghcrManifest = [
+  'services:',
+  '  api:',
+  '    image: ghcr.io/atex-products/atex-contributor-api:4ab66ff',
+  '  keycloak:',
+  '    image: "ghcr.io/atex-products/atex-contributor-keycloak:bdf054c"',
+  '  portal:',
+  '    build: .',
+  '  cache:',
+  '    image: redis:7',
+  '',
+].join('\n')
+const TOKEN = 'ghcr-read-token-value'
+const withManifest = present({ files: manifestFiles, contents: { 'apps/contributor/convox.yml': ghcrManifest } })
+
+describe('manifestRegistries', () => {
+  it('names each private registry of the images once, and leaves public images and builds out', () => {
+    assert.deepEqual(manifestRegistries(ghcrManifest), ['ghcr.io'])
+  })
+
+  it('names none for a manifest that only builds or pulls public images', () => {
+    assert.deepEqual(manifestRegistries('services:\n  web:\n    build: .\n  db:\n    image: postgres:17\n'), [])
+  })
+})
+
+describe('registryLine', () => {
+  it('reads the token from the environment, never from the line', () => {
+    const line = registryLine({ rack: 'atex-cloud/us-prod', host: 'ghcr.io', user: 'atex-ci' })
+
+    assert.match(line, /convox registries add ghcr.io atex-ci "\$GHCR_READ_TOKEN" --rack atex-cloud\/us-prod/)
+  })
+})
+
+describe('prepareApp, for a manifest whose images are on ghcr.io', () => {
+  it('adds the registry to a rack that does not list it, before the app is created', async () => {
+    const r = await prepare({
+      github: withManifest,
+      overrides: { GHCR_READ_TOKEN: TOKEN, GH_OWNER: 'atex-ci' },
+      rackEnv: { GHCR_READ_TOKEN: TOKEN },
+    })
+
+    await r.result
+    const calls = r.calls()
+    assert.match(calls, /registries add ghcr.io atex-ci .* --rack atex-cloud\/newsbeat-prod/)
+    assert.ok(calls.indexOf('registries add') < calls.indexOf('apps create'))
+    assert.equal(readFileSync(join(r.state, 'registry-token'), 'utf8'), `${TOKEN}\n`)
+    assert.ok(r.logged.includes(`::add-mask::${TOKEN}`))
+    assert.ok(![...r.out, ...r.err].join('').includes(TOKEN), 'the token was printed')
+  })
+
+  it('leaves a registry the rack lists as it is, with or without https://', async () => {
+    for (const server of ['ghcr.io', 'https://ghcr.io']) {
+      const r = await prepare({ github: withManifest, registries: [server], overrides: { GH_OWNER: 'atex-ci' } })
+
+      await r.result
+      assert.doesNotMatch(r.calls(), /registries add/)
+      assert.match(r.calls(), /apps create/)
+    }
+  })
+
+  it('stops before the app is created when the rack lacks the registry and there is no token', async () => {
+    const r = await prepare({ github: withManifest, overrides: { GH_OWNER: 'atex-ci' } })
+
+    await assert.rejects(r.result, /A command of the install failed/)
+    assert.match(r.err.join(''), /secret GHCR_READ_TOKEN of this repository is empty/)
+    assert.doesNotMatch(r.calls(), /apps create/)
+  })
+
+  it('touches no registry for a manifest without private images', async () => {
+    const r = await prepare()
+
+    await r.result
+    assert.doesNotMatch(r.calls(), /registries/)
   })
 })
