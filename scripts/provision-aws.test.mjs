@@ -107,6 +107,17 @@ describe('the names', () => {
     )
     assert.throws(() => uploadOrigin({}, APP, 'host'), /names no service/)
   })
+
+  it("allows the uploads from the portal's custom domain when it has one", () => {
+    assert.equal(
+      uploadOrigin({ ...config, DOMAINS: 'keycloak:auth.Example.it,portal:Example.it' }, APP, 'router.convox.site'),
+      'https://example.it'
+    )
+    assert.equal(
+      uploadOrigin({ ...config, DOMAINS: 'keycloak:auth.example.it' }, APP, 'router.convox.site'),
+      'https://contributor-demo-dev-portal.router.convox.site'
+    )
+  })
 })
 
 const RELAY = {
