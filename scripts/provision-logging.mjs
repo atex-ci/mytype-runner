@@ -25,6 +25,7 @@ import { appendFileSync, readFileSync, writeFileSync } from 'node:fs'
 import { pathToFileURL } from 'node:url'
 import { maskCommand } from './decrypt-secrets.mjs'
 import { parseEnvFile } from './env-file.mjs'
+import { ENVIRONMENT_NAME, PRODUCT_NAME } from './names.mjs'
 
 export const SENTRY_API = 'https://sentry.io/api/0'
 export const SENTRY_ORG = 'atex-global-media-vc'
@@ -282,7 +283,6 @@ const provisionOpenedFile = async (env) => {
 
 const deleteLogging = async (env) => {
   const { ENVIRONMENT: app = '', PRODUCT: product = '' } = env
-  const { ENVIRONMENT_NAME, PRODUCT_NAME } = await import('./prepare-app.mjs')
   const { ENV_FILE_NAME } = await import('./open-env-file.mjs')
   if (!PRODUCT_NAME.test(product)) {
     fail(`PRODUCT is not a product name: '${product}'`)

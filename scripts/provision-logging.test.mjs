@@ -1,5 +1,7 @@
 // node --test scripts/provision-logging.test.mjs
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
 import { describe, it } from 'node:test'
 import {
   deprovisionLogging,
@@ -332,5 +334,29 @@ describe('deprovisionLogging of a MyType environment', () => {
     await deprovisionLogging({ app: 'salerno-staging', product: 'mytype', ...svc, log: () => {} })
     assert.equal(svc.state.projects.size, 0)
     assert.deepEqual(svc.state.sources, [])
+  })
+})
+
+// PMC-7444: run as a process, the delete reached neither its checks nor the network (exit 13, a top-level await left
+// unsettled by an import cycle with prepare-app.mjs)
+describe('the delete command, run as a process', () => {
+  const script = fileURLToPath(new URL('./provision-logging.mjs', import.meta.url))
+  const run = (env) => {
+    const clean = { ...process.env }
+    delete clean.SENTRY_AUTH_TOKEN
+    delete clean.LOGTAIL_AUTH_TOKEN
+    return spawnSync('node', [script, 'delete'], { env: { ...clean, ...env }, encoding: 'utf8', timeout: 10000 })
+  }
+
+  it('checks its inputs', () => {
+    const result = run({ PRODUCT: 'contributor', ENVIRONMENT: 'Not A Name' })
+    assert.equal(result.status, 1, result.stderr)
+    assert.match(result.stderr, /ENVIRONMENT is not an environment name/)
+  })
+
+  it('gets to the Sentry client, which needs its token', () => {
+    const result = run({ PRODUCT: 'contributor', ENVIRONMENT: 'contributor-unione-sarda' })
+    assert.equal(result.status, 1, result.stderr)
+    assert.match(result.stderr, /SENTRY_AUTH_TOKEN is not set/)
   })
 })

@@ -13,9 +13,9 @@ import { parseEnvFile } from './env-file.mjs'
 import { awsCli, databaseList, provisionAws, provisionedVariableNames, provisionList } from './provision-aws.mjs'
 import { CONVOX_LOGIN } from './rack-account.mjs'
 import { LOGGING_VARIABLES, loggingAsked, loggingClients, provisionLogging } from './provision-logging.mjs'
+import { ENVIRONMENT_NAME, PRODUCT_NAME } from './names.mjs'
 
-export const ENVIRONMENT_NAME = /^[a-z](?:[a-z0-9-]{0,39}[a-z0-9])$/
-export const PRODUCT_NAME = /^[a-z][a-z0-9-]*$/
+export { ENVIRONMENT_NAME, PRODUCT_NAME }
 const RACK = /^[\w.-]+(\/[\w.-]+)?$/
 const VARIABLE_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/
 const ENV_TYPES = ['dev', 'staging', 'production']
