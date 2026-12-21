@@ -2,6 +2,8 @@ name: mytype
 
 # The pipeline of the MyType product for a push, dispatched by route.yml when the push changes a project
 # tagged product:mytype: the full build, gated on the push's test suite, deployed to mytype-print-dev.
+# A push to main that got there is then deployed to the Pulse dev instances too (PMC-7423). The environments
+# main is deployed to are also listed in mytype's shared/build/scripts/helpers/auto-deploy.mjs: keep both in sync.
 on:
   workflow_dispatch:
     inputs:
@@ -30,3 +32,37 @@ jobs:
       OPERATION: full
       TEST_SUITE_RUN_ID: ${{ inputs.TEST_SUITE_RUN_ID }}
     secrets: inherit
+
+  # The same commit, on the Pulse dev instances: only from main, and only once the build above has passed its
+  # test suite and deployed mytype-print-dev. Each is a manual-build run of its own ("manual-build · main ·
+  # deploy <environment>"), as when a person starts it from mytype's manual build: it builds for its own
+  # environment, and its outcome does not change this run's. An instance whose dispatch fails does not stop
+  # the other; the job fails at the end.
+  pulse:
+    needs: build
+    if: inputs.GIT_BRANCH == 'main'
+    runs-on: ubuntu-latest
+    steps:
+      - name: deploy to the Pulse dev instances
+        env:
+          GH_PASSWORD: ${{ secrets.GH_PASSWORD }}
+          GIT_BRANCH: ${{ inputs.GIT_BRANCH }}
+          GIT_SHA: ${{ inputs.GIT_SHA }}
+          API: https://api.github.com/repos/${{ github.repository }}/actions/workflows/manual-build.yml/dispatches
+        run: |
+          failed=""
+          for environment in pulse-print-dev pulse-h-print-dev; do
+            payload=$(jq -cn --arg branch "$GIT_BRANCH" --arg sha "$GIT_SHA" --arg environment "$environment" \
+              '{ref: "main", inputs: {GIT_BRANCH: $branch, GIT_SHA: $sha, ENVIRONMENT: $environment, OPERATION: "deploy"}}')
+            code=$(curl -s -o response.json -w '%{http_code}' -X POST \
+              -H "Accept: application/vnd.github+json" -H "Authorization: Bearer $GH_PASSWORD" \
+              "$API" -d "$payload")
+            case "$code" in
+              204|200) echo "::notice::deploy to $environment dispatched" ;;
+              *) echo "::error::dispatch of the deploy to $environment answered $code: $(cat response.json)"; failed="$failed $environment" ;;
+            esac
+          done
+          if [ -n "$failed" ]; then
+            echo "::error::not dispatched:$failed"
+            exit 1
+          fi
