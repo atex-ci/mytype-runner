@@ -122,7 +122,7 @@ services:
   # portal's first administrator is \`contributor-admin\` of the realm, with CONTRIBUTOR_ADMIN_PASSWORD, read only when the
   # realm is imported (\`convox env get CONTRIBUTOR_ADMIN_PASSWORD --app <environment>\`).
   keycloak:
-    image: ghcr.io/atex-products/atex-contributor-keycloak:bdf054c9717b31bd43fa95a02997c3fba72d55fd
+    image: ghcr.io/atex-products/atex-contributor-keycloak:74348f83600b2f665e4730d6405852660a14079b
     port: 8080
     # \`/\` answers 302 to the admin console, with or without the realm. grace: the schema of an empty database.
     health:
