@@ -169,9 +169,11 @@ jobs:
         if: steps.mode.outputs.mode == 'projects'
         env:
           PROJECTS: ${{ steps.projects.outputs.list }}
-          # The user of the Pulse adapter's e2e files, as in test-suite-with-coverage.yml (PMC-7454)
+          # The users of the Pulse and Desk e2e files, as in test-suite-with-coverage.yml (PMC-7454)
           PULSE_E2E_USERNAME: ${{ secrets.PULSE_E2E_USERNAME }}
           PULSE_E2E_PASSWORD: ${{ secrets.PULSE_E2E_PASSWORD }}
+          DESK_E2E_USERNAME: ${{ secrets.DESK_E2E_USERNAME }}
+          DESK_E2E_PASSWORD: ${{ secrets.DESK_E2E_PASSWORD }}
         run: bash shared/build/scripts/test-suite/run-tests.sh test "$PROJECTS"
 
       # The product's build, on a branch too: a build that breaks is found by its push, not by the deploy from main.

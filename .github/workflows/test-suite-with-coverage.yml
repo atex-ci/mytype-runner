@@ -172,12 +172,14 @@ jobs:
         run: bash "${{ steps.script.outputs.path }}" clean-tree
 
       # The failed projects run again once without the Nx cache; a failure that names no project fails at once.
-      # The Pulse adapter's e2e files sign in as this user of the Pulse test install; without it they are left out
-      # of the run (PMC-7454).
+      # The e2e files sign in as these users of the Pulse test install and of the dev Desk; without a user its e2e
+      # files are left out of the run (PMC-7454).
       - name: Run Tests
         env:
           PULSE_E2E_USERNAME: ${{ secrets.PULSE_E2E_USERNAME }}
           PULSE_E2E_PASSWORD: ${{ secrets.PULSE_E2E_PASSWORD }}
+          DESK_E2E_USERNAME: ${{ secrets.DESK_E2E_USERNAME }}
+          DESK_E2E_PASSWORD: ${{ secrets.DESK_E2E_PASSWORD }}
         run: bash "${{ steps.script.outputs.path }}" test
 
       - name: Convert Istanbul to LCOV
