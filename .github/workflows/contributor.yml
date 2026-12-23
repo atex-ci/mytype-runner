@@ -1,9 +1,9 @@
 name: contributor
 
-# The pipeline of the contributor portal (apps/contributor of atex-products/mytype). Dispatched by route.yml for a
+# The pipeline of the contributor portal (atex-products/mytype). Dispatched by route.yml for a
 # push that changes the product (inputs GIT_BRANCH, GIT_SHA, TEST_SUITE_RUN_ID) and by the deploy tool (inputs
 # GIT_BRANCH, GIT_SHA, ENVIRONMENT, OPERATION). Gate (lint and tests of the product's own projects, PMC-6769),
-# then the deploy the environment file of the product describes: apps/contributor/deploy/<ENVIRONMENT>.env.
+# then the deploy the environment file of the product describes: contributor/deploy/<ENVIRONMENT>.env.
 # A push deploys (to the default environment, contributor-dev) only on main; on any other branch the run is the
 # gate alone. A manual deploy (no TEST_SUITE_RUN_ID) deploys any branch to the chosen environment.
 # OPERATION, as in manual-build.yml: `full` (the default, and what a push is) tests then deploys, `deploy` is the
@@ -26,7 +26,7 @@ on:
         required: false
         default: ''
       ENVIRONMENT:
-        description: 'environment to deploy to: the name of an apps/contributor/deploy/<name>.env file'
+        description: 'environment to deploy to: the name of a contributor/deploy/<name>.env file'
         type: string
         default: contributor-dev
       OPERATION:

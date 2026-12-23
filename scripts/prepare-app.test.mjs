@@ -244,6 +244,13 @@ describe('prepareApp, before the rack is touched', () => {
     await refused(/apps\/contributor\/convox.yml does not exist on main/, { github: present() })
   })
 
+  it('refuses an environment file that exists in the folder the product moved to (PMC-7494)', async () => {
+    for (const folder of ['content', 'subscription']) {
+      const file = `${folder}/contributor/deploy/contributor-test.env`
+      await refused(new RegExp(`${file} already exists on main`), { github: present({ files: [...manifestFiles, file] }) })
+    }
+  })
+
   it('refuses a value in clear, a tampered envelope, the wrong key, without echoing a value', async () => {
     const attempts = [
       { ENVELOPE: b64(text) },

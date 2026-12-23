@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 
-// Opens an envelope of secrets (made by the installer, apps/installer/src/business-logic/secret-envelope.ts of
+// Opens an envelope of secrets (made by the installer, src/business-logic/secret-envelope.ts of
 // atex-products/mytype): `v1.` and the base64 of a JSON { alg, key, iv, data }; `data` is the text encrypted with a
 // random AES-256-GCM key (`iv`, the tag after the ciphertext), `key` is that AES key wrapped with RSA-OAEP (SHA-256).
 // It names no product and keeps nothing: a script of this repository, run by the job that holds the private key,

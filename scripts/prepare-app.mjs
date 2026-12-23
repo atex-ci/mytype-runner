@@ -13,7 +13,7 @@ import { parseEnvFile } from './env-file.mjs'
 import { awsCli, databaseList, provisionAws, provisionedVariableNames, provisionList } from './provision-aws.mjs'
 import { CONVOX_LOGIN } from './rack-account.mjs'
 import { LOGGING_VARIABLES, loggingAsked, loggingClients, provisionLogging } from './provision-logging.mjs'
-import { ENVIRONMENT_NAME, PRODUCT_NAME } from './names.mjs'
+import { ENVIRONMENT_NAME, environmentFiles, PRODUCT_NAME } from './names.mjs'
 
 export { ENVIRONMENT_NAME, PRODUCT_NAME }
 const RACK = /^[\w.-]+(\/[\w.-]+)?$/
@@ -144,12 +144,13 @@ export const prepareApp = async ({ env, github, run, runWithInput, aws, logging,
   const config = parseEnvFile(Buffer.from(env.ENV_FILE_CONTENT ?? '', 'base64').toString('utf8'))
   checkInputs({ env, config })
 
-  const envFile = `apps/${product}/deploy/${environment}.env`
   if (!(await github.branch())) {
     fail(`The branch ${branch} does not exist in ${REPOSITORY}`)
   }
-  if (await github.file(envFile)) {
-    fail(`${envFile} already exists on ${branch}`)
+  for (const file of environmentFiles(product, environment)) {
+    if (await github.file(file)) {
+      fail(`${file} already exists on ${branch}`)
+    }
   }
   for (const file of [config.CONVOX_MANIFEST, config.CONVOX_IGNORE_FILE].filter(Boolean)) {
     if (!(await github.file(file))) {

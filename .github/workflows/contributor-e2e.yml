@@ -1,4 +1,4 @@
-# The contributor portal's Playwright suite (apps/contributor/e2e of atex-products/mytype, PMC-6272): the portal's dev
+# The contributor portal's Playwright suite (contributor/e2e of atex-products/mytype, PMC-6272): the portal's dev
 # server against its own backend, atex-products/atex-contributor (API, Postgres, Keycloak, MailHog), started by the
 # same scripts/dev-stack.sh a developer runs, on an empty database with the demo data. Nothing is kept between runs.
 # Dispatched by route.yml for a push that changes the contributor product (the products of
@@ -6,7 +6,7 @@
 # into a branch does not start it), and on demand with an atex-contributor ref to run against. It runs here, not in
 # atex-products/mytype, whose Actions minutes are paid; it gates nothing.
 #
-# The two repositories are checked out side by side, as on a developer's machine (apps/contributor/README.md,
+# The two repositories are checked out side by side, as on a developer's machine (contributor/README.md,
 # "Setup"): dev-stack.sh and the e2e realm reader find atex-contributor next to the monorepo. Both are private, so
 # their checkouts take GH_PASSWORD.
 name: contributor e2e
@@ -78,10 +78,17 @@ jobs:
           pnpm install --frozen-lockfile
           npx playwright install --with-deps chromium
 
+      # Where the portal is on this commit (PMC-7494)
+      - name: folder of the portal
+        run: |
+          portal=content/contributor
+          if [ ! -f "$portal/package.json" ]; then portal=apps/contributor; fi
+          echo "PORTAL=$portal" >> "$GITHUB_ENV"
+
       # The portal's .env and the backend's compose.override.yaml (demo data), the backend up and healthy, Keycloak
       # accepting the dev server's callback on :4000
       - name: start the backend
-        run: apps/contributor/scripts/dev-stack.sh
+        run: '"$PORTAL/scripts/dev-stack.sh"'
 
       - name: start the portal
         run: |
@@ -97,7 +104,7 @@ jobs:
           exit 1
 
       - name: run the suite
-        run: npx playwright test -c apps/contributor/playwright.config.ts --output "$RUNNER_TEMP/e2e-output" --reporter=line
+        run: npx playwright test -c "$PORTAL/playwright.config.ts" --output "$RUNNER_TEMP/e2e-output" --reporter=line
 
       - name: logs
         if: failure()

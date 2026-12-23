@@ -8,7 +8,8 @@ name: route
 # push (PMC-6769, PMC-7052). A product whose dispatch fails does not stop the others; the run fails at the end.
 # The products come from the Nx graph (shared/build/scripts/products/affected-products.mjs in mytype).
 # A push to the guarded branch (main) first passes the kayak-financial guard (PMC-7078, scripts/kayak-guard.mjs): a
-# change under shared/kayak-financial that no listed person approved is reverted, and Kayak is not dispatched.
+# change under kayak-financial (in shared/ or subscription/) that no listed person approved is reverted, and Kayak is
+# not dispatched.
 on:
   workflow_dispatch:
     inputs:
@@ -40,7 +41,7 @@ concurrency:
 
 jobs:
   # The kayak-financial guard (PMC-7078): mytype is on GitHub's Free plan, where a private repository has no branch
-  # protection, so a change under shared/kayak-financial is checked once it is on main. Every commit touching it since
+  # protection, so a change under kayak-financial is checked once it is on main. Every commit touching it since
   # kayak-financial-guard/since needs the approval of a person in kayak-financial-guard/approvers (or one of them as
   # the pull request's author), or a revert after it. A push that brings an unapproved change fails this job, which
   # holds Kayak's pipeline, reverts the change on main's tip with a normal commit (whose push is routed like any
