@@ -70,7 +70,7 @@ services:
   # The API (backend/ of atex-contributor). The tag is a commit of main published by its publish-images workflow;
   # moving it is a pull request here. It runs its database migrations at start, before it listens.
   api:
-    image: ghcr.io/atex-products/atex-contributor-api:4ab66ff110dd3b408059efb3a57b01637715847f
+    image: ghcr.io/atex-products/atex-contributor-api:51e688e85703ec7c7d0a104dbfc826da120a5779
     port: 8080
     # /actuator/health answers without touching any dependency. grace: the migrations of an empty database.
     health:
