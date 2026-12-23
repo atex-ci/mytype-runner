@@ -316,3 +316,86 @@ describe('prStatus', () => {
     assert.equal((await prStatus({ api: approved, statusApi: fakeApi(), number: 5, config })).state, 'success')
   })
 })
+
+// kayak-financial moves from shared/ to subscription/ (PMC-7494): both folders are guarded, as one path
+describe('the move to subscription/kayak-financial', () => {
+  const MOVED = 'subscription/kayak-financial'
+  const config = () => ({ approvers: APPROVERS, since })
+  const branchTip = () => git(['ls-remote', origin, 'refs/heads/main']).split('\t')[0]
+  const move = (message = 'move') => {
+    mkdirSync(join(git.dir, 'subscription'), { recursive: true })
+    git(['mv', PATH, MOVED])
+    git(['commit', '-q', '-m', message])
+    pushMain()
+    return git(['rev-parse', 'HEAD'])
+  }
+  const guard = (api, sha) => guardBranch({ git, api, branch: 'main', sha, config: config() })
+  const approvedBy = (sha) => pullsOf({ [sha]: pr(11, 'minnature', 'h11', sha) })
+  const fetchedTip = () => {
+    git(['fetch', '-q', 'origin'])
+    return git(['rev-parse', 'origin/main'])
+  }
+
+  it('reverts an unapproved move, and names both folders', async () => {
+    const moved = move()
+    const api = fakeApi({ [`/repos/${REPO}/commits/${moved}`]: { author: { login: 'pusher' } } })
+    assert.equal(await guard(api, moved), false)
+
+    const tip = fetchedTip()
+    assert.equal(git(['rev-parse', `${tip}^{tree}`]), git(['rev-parse', `${since}^{tree}`]))
+    const named = new RegExp(`${PATH}\\W+and\\W+${MOVED}`)
+    assert.match(git(['log', '-1', '--format=%B', tip]), named)
+    assert.match(api.calls.find(({ method }) => method === 'POST').body.body, named)
+    assert.equal(await guard(fakeApi(), tip), true)
+  })
+
+  it('takes an approved move as one approved change', async () => {
+    const moved = move()
+    assert.equal(await guard(fakeApi(approvedBy(moved)), moved), true)
+    assert.equal(branchTip(), moved)
+  })
+
+  it('reverts an unapproved change after an approved move, in the new folder', async () => {
+    const moved = move()
+    const unapproved = commit(`${MOVED}/rates.ts`, 'export const rate = 3\n', 'unapproved')
+    pushMain()
+    const api = fakeApi(approvedBy(moved))
+    assert.equal(await guard(api, unapproved), false)
+
+    const tip = fetchedTip()
+    assert.equal(git(['show', `${tip}:${MOVED}/rates.ts`]), 'export const rate = 1')
+    assert.equal(git(['ls-tree', tip, PATH]), '')
+    const [comment] = api.calls.filter(({ method }) => method === 'POST')
+    assert.match(comment.body.body, new RegExp(`this change under \`${MOVED}\` reached`))
+    assert.equal(await guard(fakeApi(approvedBy(moved)), tip), true)
+  })
+
+  it('reverts an unapproved change made before an approved move, where the file is now', async () => {
+    commit(`${PATH}/rates.ts`, 'export const rate = 3\n// a\n// b\n// c\n', 'unapproved')
+    const moved = move()
+    assert.equal(await guard(fakeApi(approvedBy(moved)), moved), false)
+
+    const tip = fetchedTip()
+    assert.equal(git(['show', `${tip}:${MOVED}/rates.ts`]), 'export const rate = 1')
+    assert.equal(git(['ls-tree', tip, PATH]), '')
+  })
+
+  it('does not take for a revert one that restores a folder and changes the other', async () => {
+    const unapproved = commit(`${PATH}/rates.ts`, 'export const rate = 3\n', 'unapproved')
+    git(['revert', '--no-commit', 'HEAD'])
+    const forged = commit(`${MOVED}/payload.ts`, 'payload\n', `Revert\n\nThis reverts commit ${unapproved}.`)
+    const offending = await offendingCommits({ git, api: fakeApi(), sha: 'HEAD', since, approvers: APPROVERS })
+    assert.deepEqual(
+      offending.map(({ sha }) => sha),
+      [unapproved, forged],
+    )
+  })
+
+  it('sets the status of a pull request that touches the new folder', async () => {
+    const api = fakeApi({
+      [`/repos/${REPO}/pulls/5`]: pr(5, 'dev', 'h5'),
+      [`/repos/${REPO}/pulls/5/files?per_page=100&page=1`]: [{ filename: `${MOVED}/rates.ts` }],
+    })
+    assert.equal((await prStatus({ api, statusApi: fakeApi(), number: 5, config: config() })).state, 'failure')
+  })
+})

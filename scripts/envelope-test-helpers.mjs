@@ -1,5 +1,5 @@
 // What the tests of this directory share: a key pair, and the installer's half of the envelope as WebCrypto does it in
-// the browser (apps/installer/src/business-logic/secret-envelope.ts of atex-products/mytype), written again here so a
+// the browser (the installer's src/business-logic/secret-envelope.ts of atex-products/mytype), written again here so a
 // round trip is two implementations of the format, not one.
 import { generateKeyPairSync } from 'node:crypto'
 

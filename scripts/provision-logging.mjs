@@ -37,7 +37,7 @@ export const MYTYPE = 'mytype'
 export const PRODUCTS = ['contributor', 'insights', 'kayak']
 export const LOGTAIL_API = 'https://logs.betterstack.com/api/v1'
 
-// The variables of the app the logging sets (apps/installer PROVISIONED_VARIABLES of atex-products/mytype)
+// The variables of the app the logging sets (the installer's PROVISIONED_VARIABLES of atex-products/mytype)
 export const LOGGING_VARIABLES = ['SENTRY_DSN', 'SENTRY_ENVIRONMENT', 'LOGTAIL_KEY', 'LOGTAIL_INGESTION_HOST']
 
 const fail = (message) => {
@@ -181,7 +181,7 @@ export const logtailSources = ({ token, fetch: fetchImpl = fetch }) => {
   }
 }
 
-// What a MyType environment file holds where it asks for a project or a source (apps/installer enableLoggingOnEnv)
+// What a MyType environment file holds where it asks for a project or a source (the installer's enableLoggingOnEnv)
 const CREATE = /^"?create"?$/
 
 /** `text` with each of `values` on a line of its own, `KEY="value"`, in place of the line that had the key. */

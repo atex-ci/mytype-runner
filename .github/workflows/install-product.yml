@@ -1,13 +1,13 @@
 name: install-product
 
-# Installs a new environment of a product on a Convox rack (apps/<PRODUCT>/ of atex-products/mytype), for the
+# Installs a new environment of a product on a Convox rack (atex-products/mytype), for the
 # installer of the deploy tool, in two jobs:
 #   secrets  the Convox app on the rack: created if the rack does not list it, marked as this product's, then what its
 #            environment file asks for in PROVISION created in the rack's AWS account (its database, its bucket;
 #            the shared mail relay is only read: scripts/provision-aws.mjs), its variables set from stdin. Runs code of THIS repository only
 #            (scripts/prepare-app.mjs) and nothing of the branch.
 #   install  the code of the branch being built (shared/build/scripts/products/install.mjs of GIT_BRANCH): adds
-#            apps/<PRODUCT>/deploy/<ENVIRONMENT>.env (ENV_FILE_CONTENT, base64, not secret), deploys once through
+#            <PRODUCT>/deploy/<ENVIRONMENT>.env (ENV_FILE_CONTENT, base64, not secret), deploys once through
 #            deploy.mjs, writes the app's URL into the file and commits that file to GIT_BRANCH. The first job reports
 #            nothing to it, and it is handed no value and no key.
 # A failed run changed nothing in the repository and can be run again: an app that is the install's own is reused.
@@ -30,7 +30,7 @@ on:
         required: true
         default: 'main'
       PRODUCT:
-        description: 'product, as in apps/<product> (contributor)'
+        description: 'product, the name of its folder in mytype (contributor)'
         required: true
       ENVIRONMENT:
         description: 'name of the new environment, also the name of its Convox app'
@@ -187,7 +187,8 @@ jobs:
           convox version
 
       # The inputs reach the script through the environment, never through the shell line: the script checks
-      # that PRODUCT and ENVIRONMENT make apps/<product>/deploy/<environment>.env. No key and no value is here.
+      # that PRODUCT and ENVIRONMENT make <folder>/<product>/deploy/<environment>.env, the folder being the one
+      # the product is in on this branch (scripts/names.mjs environmentFiles). No key and no value is here.
       - name: Install
         env:
           GIT_BRANCH: ${{ inputs.GIT_BRANCH }}
@@ -195,4 +196,8 @@ jobs:
           ENVIRONMENT: ${{ inputs.ENVIRONMENT }}
           ENV_FILE_CONTENT: ${{ inputs.ENV_FILE_CONTENT }}
           CONVOX_TOKEN: ${{ secrets.CONVOX_TOKEN }}
-        run: node shared/build/scripts/products/install.mjs "apps/$PRODUCT/deploy/$ENVIRONMENT.env"
+        run: |
+          for folder in subscription content apps; do
+            if [ -f "$folder/$PRODUCT/package.json" ]; then break; fi
+          done
+          node shared/build/scripts/products/install.mjs "$folder/$PRODUCT/deploy/$ENVIRONMENT.env"

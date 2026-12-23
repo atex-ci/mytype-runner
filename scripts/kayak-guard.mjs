@@ -1,5 +1,6 @@
-// The kayak-financial guard (PMC-7078): a change under shared/kayak-financial of atex-products/mytype reaches the
-// guarded branch (main) only with the approval of a listed person (kayak-financial-guard/approvers). The repository
+// The kayak-financial guard (PMC-7078): a change under kayak-financial of atex-products/mytype (shared/kayak-financial,
+// or subscription/kayak-financial once it moved, PMC-7494: both are guarded, as one path) reaches the guarded branch
+// (main) only with the approval of a listed person (kayak-financial-guard/approvers). The repository
 // is on GitHub's Free plan, where a private repository has no branch protection, so the guard does not block a
 // merge: it finds the change afterwards and reverts it with a normal commit.
 //
@@ -11,7 +12,9 @@
 //   reverted change needs an approval like any change);
 // - or it is the squash commit of a merged pull request whose author is listed, or whose final head commit a listed
 //   person approved (their last review that is not a comment is an approval of that commit).
-// Any other commit is offending until a revert follows it.
+// Any other commit is offending until a revert follows it. The move itself is a change like any other.
+//
+// mytype's kayak-financial-approval.yml downloads this file alone: it imports nothing of this repository.
 //
 // node scripts/kayak-guard.mjs branch: env REPO_DIR (a clone of mytype), GIT_BRANCH, GIT_SHA, GH_TOKEN. Exits 1 when
 //   GIT_SHA holds an offending commit, after reverting the branch's tip (pushed, or a revert pull request when the
@@ -24,6 +27,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 export const PATH = 'shared/kayak-financial'
+export const PATHS = [PATH, 'subscription/kayak-financial']
 export const REPO = 'atex-products/mytype'
 export const STATUS_CONTEXT = 'kayak-financial approval'
 const CONFIG = join(dirname(fileURLToPath(import.meta.url)), '..', 'kayak-financial-guard')
@@ -103,13 +107,19 @@ const reviewsOf = async (api, number) => {
   }
 }
 
-const subtree = (git, treeish) => {
+const treeAt = (git, treeish, path) => {
   try {
-    return git(['rev-parse', `${treeish}:${PATH}`])
+    return git(['rev-parse', `${treeish}:${path}`])
   } catch {
     return ''
   }
 }
+
+const subtrees = (git, treeish) => PATHS.map((path) => `${path} ${treeAt(git, treeish, path)}`).join('\n')
+
+// The guarded folders the commits change, as a message names them.
+const foldersOf = (git, shas) =>
+  PATHS.filter((path) => shas.some((sha) => treeAt(git, sha, path) !== treeAt(git, `${sha}^`, path)))
 
 export const revertedBy = (message) => [...message.matchAll(/This reverts commit ([0-9a-f]{40})/g)].map((m) => m[1])
 
@@ -136,12 +146,12 @@ const isRevert = (git, sha, named, checked) =>
   named.length > 0 &&
   named.every((target) => checked.has(target)) &&
   revertTree(git, `${sha}^`, named) !== undefined &&
-  subtree(git, revertTree(git, `${sha}^`, named)) === subtree(git, sha)
+  subtrees(git, revertTree(git, `${sha}^`, named)) === subtrees(git, sha)
 
 // The offending commits of `sha`'s history, oldest first, each with its pull request (undefined for a direct push).
 export const offendingCommits = async ({ git, api, sha, since, approvers }) => {
   git(['merge-base', '--is-ancestor', since, sha])
-  const touching = git(['log', '--first-parent', '--reverse', '--format=%H', `${since}..${sha}`, '--', PATH])
+  const touching = git(['log', '--first-parent', '--reverse', '--format=%H', `${since}..${sha}`, '--', ...PATHS])
     .split('\n')
     .filter(Boolean)
   const checked = new Set()
@@ -164,11 +174,11 @@ export const offendingCommits = async ({ git, api, sha, since, approvers }) => {
   return unapproved.filter(({ sha: commit }) => !reverted.has(commit))
 }
 
-export const revertMessage = (shas) =>
+export const revertMessage = (shas, folders = PATHS) =>
   [
     `Revert unapproved kayak-financial change ${shas.map((sha) => sha.slice(0, 10)).join(' ')}`,
     '',
-    `A change under ${PATH} reached the branch without the approval of a kayak-financial approver (PMC-7078).`,
+    `A change under ${folders.join(' and ')} reached the branch without the approval of a kayak-financial approver (PMC-7078).`,
     '',
     ...shas.map((sha) => `This reverts commit ${sha}.`),
   ].join('\n')
@@ -176,11 +186,11 @@ export const revertMessage = (shas) =>
 const mentions = (logins) => [...new Set(logins.filter(Boolean))].map((login) => `@${login}`).join(' ')
 
 // One line per paragraph: a comment shows every line break.
-const commentBody = ({ approvers, merger, revert }) =>
+const commentBody = ({ approvers, merger, folders, revert }) =>
   [
     [
-      `${mentions([...approvers, merger])}: this change under \`${PATH}\` reached the branch without the approval of a`,
-      'kayak-financial approver, so Kayak was not deployed with it, and',
+      `${mentions([...approvers, merger])}: this change under ${folders.map((folder) => `\`${folder}\``).join(' and ')}`,
+      'reached the branch without the approval of a kayak-financial approver, so Kayak was not deployed with it, and',
       revert.pushed
         ? `it was reverted by ${revert.sha}.`
         : `its revert conflicts: pull request #${revert.pr} reverts it and needs its conflicts resolved, then merging.`,
@@ -213,11 +223,12 @@ export const revertTip = async ({ git, api, branch, since, approvers, attempts =
       return { offending, revert: undefined }
     }
     const shas = offending.map(({ sha }) => sha).reverse()
+    const message = revertMessage(shas, foldersOf(git, shas))
     const tree = revertTree(git, tip, shas)
     const conflicts = tree === undefined
     const commit = git(
       ['commit-tree', conflicts ? revertTree(git, tip, shas, true) : tree, '-p', tip, '-F', '-'],
-      revertMessage(shas),
+      message,
     )
     if (conflicts) {
       const head = `kayak-financial-guard/revert-${shas[0].slice(0, 10)}`
@@ -234,8 +245,8 @@ export const revertTip = async ({ git, api, branch, since, approvers, attempts =
         body: {
           base: branch,
           head,
-          title: revertMessage(shas).split('\n')[0],
-          body: `${revertMessage(shas)}\n\nThe revert conflicts: resolve the conflict markers, then merge.`,
+          title: message.split('\n')[0],
+          body: `${message}\n\nThe revert conflicts: resolve the conflict markers, then merge.`,
         },
       })
       return { offending, revert: { pushed: false, pr: pr.number } }
@@ -254,10 +265,11 @@ export const guardBranch = async ({ git, api, branch, sha, config }) => {
   const { approvers, since } = config
   const offending = await offendingCommits({ git, api, sha, since, approvers })
   if (offending.length === 0) {
-    console.log(`no unapproved change under ${PATH} in ${sha}`)
+    console.log(`no unapproved change under ${PATHS.join(' or ')} in ${sha}`)
     return true
   }
-  console.log(`::error::unapproved change under ${PATH}: ${offending.map(({ sha: c }) => c).join(', ')}`)
+  const shas = offending.map(({ sha: c }) => c)
+  console.log(`::error::unapproved change under ${foldersOf(git, shas).join(' and ')}: ${shas.join(', ')}`)
   const { offending: atTip, revert } = await revertTip({ git, api, branch, since, approvers })
   if (!revert) {
     console.log(`the tip of ${branch} has them reverted already`)
@@ -275,7 +287,8 @@ export const guardBranch = async ({ git, api, branch, sha, config }) => {
       continue
     }
     seen.add(key)
-    await comment(api, commit, commentBody({ approvers, merger: await mergerOf(api, commit), revert }))
+    const folders = foldersOf(git, [commit.sha])
+    await comment(api, commit, commentBody({ approvers, merger: await mergerOf(api, commit), folders, revert }))
   }
   return false
 }
@@ -290,8 +303,9 @@ export const prStatus = async ({ api, statusApi, number, config }) => {
       break
     }
   }
-  if (!files.some(({ filename, previous_filename }) => [filename, previous_filename].some((f) => f?.startsWith(`${PATH}/`)))) {
-    console.log(`#${number} does not touch ${PATH}`)
+  const names = files.flatMap(({ filename, previous_filename }) => [filename, previous_filename])
+  if (!names.some((name) => PATHS.some((path) => name?.startsWith(`${path}/`)))) {
+    console.log(`#${number} does not touch ${PATHS.join(' or ')}`)
     return undefined
   }
   const approval = approvalOf(pr, await reviewsOf(api, number), config.approvers)

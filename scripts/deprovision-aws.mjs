@@ -12,6 +12,7 @@
 // refused. A rerun deletes what is left.
 import { pathToFileURL } from 'node:url'
 import { parseEnvFile } from './env-file.mjs'
+import { environmentFiles } from './names.mjs'
 import { ENVIRONMENT_NAME, PRODUCT_NAME } from './prepare-app.mjs'
 import { convoxSystem } from './rack-account.mjs'
 import { loggingAsked } from './provision-logging.mjs'
@@ -126,24 +127,33 @@ export const deprovisionAws = ({ config, app, aws, log }) => {
 }
 
 /**
- * The text of apps/<product>/deploy/<environment>.env on the branch, or, when the branch no longer has it, in the
- * parent of the last commit that touched it (the one that removed it); undefined when it never existed. `get(path)`
- * answers a GitHub API path with { status, json(), text() }.
+ * The text of the environment's file (environmentFiles: where it can be) on the branch, or, when the branch no longer
+ * has it, in the parent of the last commit that touched it (the one that removed it); undefined when it never existed.
+ * A file whose folder moved was removed from the old one too: the latest removal is the destroy's. `get(path)` answers
+ * a GitHub API path with { status, json(), text() }.
  */
 export const environmentFileText = async ({ product, environment, branch }, get) => {
-  const path = `apps/${product}/deploy/${environment}.env`
-  const contents = (ref) => get(`contents/${path}?ref=${encodeURIComponent(ref)}`)
-  const current = await contents(branch)
-  if (current.status === 200) {
-    return current.text()
+  const paths = environmentFiles(product, environment)
+  const contents = async (path, ref) => {
+    const response = await get(`contents/${path}?ref=${encodeURIComponent(ref)}`)
+    return response.status === 200 ? response.text() : undefined
   }
-  const commits = await get(`commits?path=${encodeURIComponent(path)}&sha=${encodeURIComponent(branch)}&per_page=1`)
-  const parent = commits.status === 200 ? (await commits.json())[0]?.parents?.[0]?.sha : undefined
-  if (!parent) {
-    return undefined
+  for (const path of paths) {
+    const current = await contents(path, branch)
+    if (current !== undefined) {
+      return current
+    }
   }
-  const before = await contents(parent)
-  return before.status === 200 ? before.text() : undefined
+  const removals = []
+  for (const path of paths) {
+    const commits = await get(`commits?path=${encodeURIComponent(path)}&sha=${encodeURIComponent(branch)}&per_page=1`)
+    const last = commits.status === 200 ? (await commits.json())[0] : undefined
+    const before = last?.parents?.[0] && (await contents(path, last.parents[0].sha))
+    if (before !== undefined) {
+      removals.push({ date: last.commit?.committer?.date ?? '', before })
+    }
+  }
+  return removals.sort((a, b) => b.date.localeCompare(a.date))[0]?.before
 }
 
 /**

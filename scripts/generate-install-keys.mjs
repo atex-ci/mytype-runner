@@ -6,7 +6,7 @@
 //
 // The private key goes to the repository secret INSTALL_SECRETS_PRIVATE_KEY through the standard input of
 // `gh secret set`: never on a command line, never on disk, never printed. The public key is the base64 of its SPKI
-// DER, the value of INSTALL_SECRETS_PUBLIC_KEY in apps/installer/src/store/constants.ts (atex-products/mytype).
+// DER, the value of INSTALL_SECRETS_PUBLIC_KEY in the installer's src/store/constants.ts (atex-products/mytype).
 // Needs `gh` logged in with the right to set secrets of atex-ci/mytype-runner. A secret that exists is not replaced
 // unless --replace: a new key makes every envelope made with the old public key unreadable.
 import { spawnSync } from 'node:child_process'

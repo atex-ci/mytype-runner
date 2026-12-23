@@ -11,7 +11,7 @@
 //             racks-postgres-<vpc> of cloudformation/racks-postgres.yaml, then its `provisioner` role and that role's
 //             secret, so any rack can be installed on without a step by hand but the role below. The DATABASE_URL is kept in Secrets Manager as
 //             racks-postgres/<cluster>/<database>, so a rerun reuses it. With DATABASES=<name>,… (the product's other
-//             databases, apps/installer `databases` of atex-products/mytype), also <database>_<name> for each, owned
+//             databases, the installer's `databases` of atex-products/mytype), also <database>_<name> for each, owned
 //             by the same role, its URL in <NAME>_DATABASE_URL;
 //   mail      nothing: the relay of the rack's dev environments (mailSecret: MAIL_SECRETS, else racks-mail/default
 //             of the rack's account), one test mailbox they share, is read from its secret and set on the app; the
@@ -34,7 +34,7 @@ import { convoxSystem, installRoleOf } from './rack-account.mjs'
 
 export const RESOURCES = ['bucket', 'database', 'mail']
 
-// The variables of the app each resource sets (apps/installer PROVISIONED_VARIABLES of atex-products/mytype)
+// The variables of the app each resource sets (the installer's PROVISIONED_VARIABLES of atex-products/mytype)
 export const PROVISIONED_VARIABLES = {
   bucket: ['S3_BUCKET', 'S3_REGION', 'MEDIA_UPLOAD_ORIGINS'],
   database: ['DATABASE_URL'],

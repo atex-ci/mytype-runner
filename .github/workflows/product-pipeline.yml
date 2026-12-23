@@ -1,9 +1,9 @@
 name: product-pipeline
 
-# The pipeline of a product that has an environment file per environment (apps/<PRODUCT>/deploy/<ENVIRONMENT>.env
-# of atex-products/mytype), called by the workflow named after the product (contributor.yml, insights.yml, kayak.yml:
-# the name route.yml dispatches and the deploy tool dispatches and reads). The caller owns what a reusable workflow
-# cannot: the dispatch inputs and their defaults, the run's title and its concurrency group; this file is everything
+# The pipeline of a product that has an environment file per environment (<PRODUCT>/deploy/<ENVIRONMENT>.env
+# of atex-products/mytype, in the folder the product is in on the branch: subscription/, content/ or apps/, PMC-7494),
+# called by the workflow named after the product (contributor.yml, insights.yml, kayak.yml: the name route.yml dispatches
+# and the deploy tool dispatches and reads). The caller owns what a reusable workflow cannot: the dispatch inputs and their defaults, the run's title and its concurrency group; this file is everything
 # else.
 # Gate, then the deploy the environment file describes. A push deploys (to the product's default environment) only
 # on main; on any other branch the run is the gate alone. A manual deploy (no TEST_SUITE_RUN_ID) deploys any branch to
@@ -13,7 +13,7 @@ name: product-pipeline
 # this deploy, and the push's full test suite, which reports and gates MyType, is neither started nor awaited
 # (PMC-6769). A branch older than that script gates as before: it awaits the push's suite (TEST_SUITE_RUN_ID), or
 # starts one for a manual deploy or a push whose router started none (TEST_SUITE_RUN_ID `none`, PMC-7052).
-# A push for a product that has no environment yet (no apps/<PRODUCT>/deploy/*.env) is the gate alone.
+# A push for a product that has no environment yet (no <PRODUCT>/deploy/*.env) is the gate alone.
 # OPERATION, as in manual-build.yml: `full` (the default, and what a push is) tests then deploys, `deploy` is the
 # plain deploy of a manual run: nothing is tested, the environment is read and deployed. A push (TEST_SUITE_RUN_ID)
 # is always gated, whatever its OPERATION.
@@ -21,7 +21,7 @@ on:
   workflow_call:
     inputs:
       PRODUCT:
-        description: 'product, as in apps/<product>'
+        description: 'product, the name of its folder in mytype'
         type: string
         required: true
       DEFAULT_ENVIRONMENT:
@@ -213,9 +213,13 @@ jobs:
             echo "::error::'$ENVIRONMENT' is not an environment name"
             exit 1
           fi
-          file="apps/$PRODUCT/deploy/$ENVIRONMENT.env"
-          if [ ! -f "$file" ] && [ "$PUSH" = true ] && ! compgen -G "apps/$PRODUCT/deploy/*.env" > /dev/null; then
-            echo "::notice::$PRODUCT has no environment yet (apps/$PRODUCT/deploy/): the gate is the whole run"
+          # The folder of the product on this branch (scripts/names.mjs environmentFiles)
+          for folder in subscription content apps; do
+            if [ -f "$folder/$PRODUCT/package.json" ]; then break; fi
+          done
+          file="$folder/$PRODUCT/deploy/$ENVIRONMENT.env"
+          if [ ! -f "$file" ] && [ "$PUSH" = true ] && ! compgen -G "$folder/$PRODUCT/deploy/*.env" > /dev/null; then
+            echo "::notice::$PRODUCT has no environment yet ($folder/$PRODUCT/deploy/): the gate is the whole run"
             exit 0
           fi
           if [ ! -f "$file" ]; then

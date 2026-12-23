@@ -1,4 +1,4 @@
-// The environment file of an install (apps/<product>/deploy/<environment>.env of atex-products/mytype)
+// The environment file of an install (<product>/deploy/<environment>.env of atex-products/mytype)
 
 /** KEY=VALUE lines of the environment file, which holds no secret; blank lines and `#` comments are skipped. */
 export const parseEnvFile = (text) =>

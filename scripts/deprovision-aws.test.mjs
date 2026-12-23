@@ -149,6 +149,33 @@ describe('environmentFileText', () => {
     assert.equal(await environmentFileText(where, get), ENV_FILE)
   })
 
+  it('reads the file of a product that moved, on the branch or before the commit that removed it (PMC-7494)', async () => {
+    const kayak = { product: 'kayak', environment: 'kayak-test', branch: 'main' }
+    const file = 'contents/subscription/kayak/deploy/kayak-test.env'
+    assert.equal(await environmentFileText(kayak, github({ [`${file}?ref=main`]: ENV_FILE })), ENV_FILE)
+
+    const portal = 'content/contributor/deploy'
+    const get = github({
+      commits: [{ sha: 'removal', parents: [{ sha: 'before' }] }],
+      [`contents/${portal}/${APP}.env?ref=before`]: ENV_FILE,
+    })
+    assert.equal(await environmentFileText(where, get), ENV_FILE)
+  })
+
+  it('reads the latest file removed, whichever folder it was in: a move removes it from the other one', async () => {
+    const removed = (sha, date) => [{ parents: [{ sha }], commit: { committer: { date } } }]
+    const kayak = { product: 'kayak', environment: 'kayak-test', branch: 'main' }
+    const history = (oldFolder, newFolder) =>
+      github({
+        [`commits?path=${encodeURIComponent('apps/kayak/deploy/kayak-test.env')}`]: removed('old', oldFolder),
+        [`commits?path=${encodeURIComponent('subscription/kayak/deploy/kayak-test.env')}`]: removed('new', newFolder),
+        'contents/apps/kayak/deploy/kayak-test.env?ref=old': 'IN=apps',
+        'contents/subscription/kayak/deploy/kayak-test.env?ref=new': 'IN=subscription',
+      })
+    assert.equal(await environmentFileText(kayak, history('2026-12-01T00:00:00Z', '2026-12-20T00:00:00Z')), 'IN=subscription')
+    assert.equal(await environmentFileText(kayak, history('2026-12-20T00:00:00Z', '2026-12-01T00:00:00Z')), 'IN=apps')
+  })
+
   it('is nothing for an environment that never had a file', async () => {
     assert.equal(await environmentFileText(where, github({})), undefined)
   })

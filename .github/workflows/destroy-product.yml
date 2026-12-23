@@ -1,8 +1,8 @@
 name: destroy-product
 
-# Destroys an environment of a product that install-product.yml created (apps/<PRODUCT>/ of atex-products/mytype), for
+# Destroys an environment of a product that install-product.yml created (atex-products/mytype), for
 # the deploy tool: the code of the branch (shared/build/scripts/products/destroy.mjs of GIT_BRANCH) reads
-# apps/<PRODUCT>/deploy/<ENVIRONMENT>.env, deletes the Convox app it names and waits until the rack no longer lists it,
+# <PRODUCT>/deploy/<ENVIRONMENT>.env, deletes the Convox app it names and waits until the rack no longer lists it,
 # then commits the removal of that file to GIT_BRANCH, with a message that skips CI.
 # It refuses an environment whose TARGET is not convox, and an app on the rack that lacks INSTALLED_PRODUCT=<PRODUCT>
 # (the mark install-product.yml sets): app names are rack-wide, and a destroy must never reach an app of anyone else.
@@ -33,7 +33,7 @@ on:
         required: true
         default: 'main'
       PRODUCT:
-        description: 'product, as in apps/<product> (contributor)'
+        description: 'product, the name of its folder in mytype (contributor)'
         required: true
       ENVIRONMENT:
         description: 'name of the environment to destroy, also the name of its Convox app'
@@ -145,14 +145,19 @@ jobs:
           convox version
 
       # The inputs reach the script through the environment, never through the shell line: the script checks
-      # that PRODUCT and ENVIRONMENT make apps/<product>/deploy/<environment>.env.
+      # that PRODUCT and ENVIRONMENT make <folder>/<product>/deploy/<environment>.env, the folder being the one
+      # the product is in on this branch (scripts/names.mjs environmentFiles).
       - name: Destroy
         env:
           GIT_BRANCH: ${{ inputs.GIT_BRANCH }}
           PRODUCT: ${{ inputs.PRODUCT }}
           ENVIRONMENT: ${{ inputs.ENVIRONMENT }}
           CONVOX_TOKEN: ${{ secrets.CONVOX_TOKEN }}
-        run: node shared/build/scripts/products/destroy.mjs "apps/$PRODUCT/deploy/$ENVIRONMENT.env"
+        run: |
+          for folder in subscription content apps; do
+            if [ -f "$folder/$PRODUCT/package.json" ]; then break; fi
+          done
+          node shared/build/scripts/products/destroy.mjs "$folder/$PRODUCT/deploy/$ENVIRONMENT.env"
 
   deprovision:
     needs: [plan, destroy]
